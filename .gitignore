@@ -1,0 +1,27 @@
+# Music files (large, not versioned)
+music/
+
+# Curator progress (personal, can be regenerated)
+curate_progress.txt
+
+# Config (optional: remove this line if you want to track curate_config.json)
+curate_config.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.Python
+*.so
+.venv/
+venv/
+env/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editor
+*.swp
+*.swo
+*~
