@@ -1,5 +1,7 @@
 # WinnowTunes
 
+<img src="assets/logo.png" width="300" alt="WinnowTunes" />
+
 WinnowTunes helps you curate a large music folder and normalize volume across tracks. Put your `.mp3` and/or `.flac` files in a `music/` subfolder and use the curator to play, keep, or delete—then optionally normalize loudness so everything plays at a consistent level.
 
 ### Why this project?
