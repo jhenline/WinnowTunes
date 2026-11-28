@@ -8,7 +8,20 @@ WinnowTunes helps you curate a large music folder and normalize volume across tr
 
 I was going through a large folder of singles and needed a quick way to play them and either accept or delete them. Being able to play the songs in the terminal and press **k** to keep or **d** to delete from disk makes that process much faster than opening each file in a player and managing deletions by hand, loading the songs into another tool, etc. There is also an option so that every x seconds, the player will jump 30 seconds or you can press the spacebar to jump 30 seconds manually. This helps you identify whether or not you recognize/like the song. 
 
-There is also a script to normalize the audio level so all tracks match when done. 
+There is also a script to normalize the audio level so all tracks match when done, and a retagger to turn the folder into one Plex compilation album ordered by release year.
+
+---
+
+## Setup
+
+```bash
+cd /path/to/music
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+Use `.venv/bin/python` (or an activated venv) for `retag_album.py`. The curator and normalizer only need system Python and ffmpeg.
 
 ---
 
@@ -91,16 +104,56 @@ Files are re-encoded in place (MP3 at 320 kbps, FLAC lossless). Back up the `mus
 
 ---
 
+## 3. Plex album retagger (`retag_album.py`)
+
+Retags every track in `music/` as one compilation album so Plex can play them in order. Track numbers are assigned by **original release year** (oldest first). Tagging does not rename files; renaming is an optional second step.
+
+### Requirements
+
+- **Python 3** + **mutagen** (`pip install -r requirements.txt` in the venv above)
+- Network access for [MusicBrainz](https://musicbrainz.org/) year lookups (first run ~1 request/sec; results cached in `mb_year_cache.json`)
+
+### Usage
+
+```bash
+cd /path/to/music
+.venv/bin/python retag_album.py --dry-run          # preview order + year source (mb/tag/missing)
+.venv/bin/python retag_album.py                    # write tags
+.venv/bin/python retag_album.py --rename --dry-run # preview renames from tags
+.venv/bin/python retag_album.py --rename           # rename files
+```
+
+Rename pattern: `001 - Survivor - Eye of the Tiger - 1982.mp3` (zero-padded track number from tags). Run **retag first**, then **`--rename`**. Rename refuses to run until tags have a unique `1…N` track sequence (use `--force` only if you know you want to override).
+
+Optional flags:
+
+- `--album "..."` / `--album-artist "..."` — override defaults (`Greatest Hits of 70s and 80s` / `Various Artists`)
+- `--no-musicbrainz` — sort using embedded `originalyear`/`date` only (often reissue years)
+- `--force` — with `--rename`, allow renaming even if track numbers are not unique `1…N`
+
+Year resolution: MusicBrainz earliest release year → cache → embedded tags → missing (sorted last).
+
+### Plex
+
+1. Point a music library at the folder that contains these files (or their parent).
+2. Turn on **Prefer local metadata** for that library (or unmatch tracks) so Plex does not rematch each song to its original album.
+3. Rescan; you should see one album under **Various Artists** with sequential track numbers.
+
+---
+
 ## Folder layout
 
 ```
 WinnowTunes/
 ├── README.md
+├── requirements.txt         # mutagen for retag_album.py
 ├── curate_music.py          # WinnowTunes app
 ├── curate_config.json       # Optional: auto_skip on/off
 ├── curate_config.json.example
 ├── curate_progress.txt      # Progress (kept songs)
 ├── normalize_volume.py      # Volume normalizer
+├── retag_album.py           # One-album retag for Plex
+├── mb_year_cache.json       # Created by retag_album.py
 └── music/                   # Your .mp3 and .flac files
     ├── Song One.mp3
     └── ...
@@ -113,3 +166,4 @@ WinnowTunes/
 1. **(Optional)** Normalize volume: `python3 normalize_volume.py` (consider `--dry-run` first).
 2. Run WinnowTunes: `python3 curate_music.py` — keep (k) or delete (d); quit (q) anytime.
 3. Run WinnowTunes again later; it will skip songs already kept and continue from the rest.
+4. **(Optional)** For Plex as one album: `.venv/bin/python retag_album.py --dry-run`, then `.venv/bin/python retag_album.py`, then optionally `.venv/bin/python retag_album.py --rename`.

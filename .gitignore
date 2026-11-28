@@ -4,6 +4,9 @@ music/
 # Curator progress (personal, can be regenerated)
 curate_progress.txt
 
+# MusicBrainz year cache from retag_album.py
+mb_year_cache.json
+
 # Config (optional: remove this line if you want to track curate_config.json)
 curate_config.json
 
