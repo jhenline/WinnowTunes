@@ -446,10 +446,8 @@ def seed_meta_for_songs(paths: list[str] | None = None) -> dict:
 
 
 def write_genre_tag(path: str, genre: str) -> None:
-    """Write genre to MP3/FLAC tags. No-op if genre is blank."""
+    """Write genre to MP3/FLAC tags. Blank genre clears the tag."""
     genre = (genre or "").strip()
-    if not genre:
-        return
 
     ext = os.path.splitext(path)[1].lower()
     if ext == ".mp3":
@@ -459,11 +457,17 @@ def write_genre_tag(path: str, genre: str) -> None:
             audio = EasyID3()
             audio.save(path)
             audio = EasyID3(path)
-        audio["genre"] = genre
+        if genre:
+            audio["genre"] = genre
+        elif "genre" in audio:
+            del audio["genre"]
         audio.save(path)
     elif ext == ".flac":
         audio = FLAC(path)
-        audio["genre"] = [genre]
+        if genre:
+            audio["genre"] = [genre]
+        elif "genre" in audio:
+            del audio["genre"]
         audio.save()
     else:
         raise ValueError(f"unsupported extension: {ext}")
@@ -472,15 +476,17 @@ def write_genre_tag(path: str, genre: str) -> None:
 def apply_genre(path: str, genre: str, *, force: bool = False) -> dict:
     """
     Write genre to file tags when missing (or always if force).
+    Blank genre with force=True clears the tag.
     Returns updated song_summary.
     """
     genre = (genre or "").strip()
-    if not genre:
-        return song_summary(path)
-
     tags = read_tags(path)
     existing = (tags.get("genre") or "").strip()
+    if existing == genre:
+        return refresh_library_cache_entry(path)
     if existing and not force:
+        return song_summary(path)
+    if not genre and not force:
         return song_summary(path)
 
     write_genre_tag(path, genre)

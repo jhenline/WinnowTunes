@@ -10,6 +10,8 @@
   const statusEl = $("status");
   const lookupBatchBtn = $("btn-lookup-batch");
   const fillGenresBtn = $("btn-fill-genres");
+  const matchCsvBtn = $("btn-match-csv");
+  const matchCsvInput = $("match-csv-input");
   const lookupResultEl = $("lookup-result");
   const lookupResultTitle = $("lookup-result-title");
   const lookupResultDetail = $("lookup-result-detail");
@@ -622,14 +624,69 @@
     }
   });
 
+  matchCsvBtn.addEventListener("click", () => {
+    matchCsvInput.value = "";
+    matchCsvInput.click();
+  });
+
+  matchCsvInput.addEventListener("change", async () => {
+    const file = matchCsvInput.files && matchCsvInput.files[0];
+    if (!file) return;
+    const btn = matchCsvBtn;
+    btn.disabled = true;
+    setStatus(`Matching CSV (${file.name})…`);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const res = await fetch("/api/match/csv", { method: "POST", body: form });
+      if (!res.ok) {
+        let detail = res.statusText;
+        try {
+          const errBody = await res.json();
+          detail = errBody.detail || detail;
+        } catch {
+          /* ignore */
+        }
+        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      }
+      const matched = Number(res.headers.get("X-Match-Count") || 0);
+      const queried = Number(res.headers.get("X-Query-Count") || 0);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "coda-matches.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showLookupResult({
+        title: "CSV match complete",
+        detail: `Matched ${matched} of ${queried} row${queried === 1 ? "" : "s"}. Download started (coda-matches.csv).`,
+        tone: matched > 0 ? "success" : "warn",
+      });
+      setStatus(`Matched ${matched} of ${queried} CSV rows`);
+    } catch (err) {
+      showLookupResult({
+        title: "CSV match failed",
+        detail: err.message,
+        tone: "error",
+      });
+      setStatus(err.message, true);
+    } finally {
+      btn.disabled = false;
+      matchCsvInput.value = "";
+    }
+  });
+
   fillGenresBtn.addEventListener("click", async () => {
     const n = batchSize();
-    const missingBefore = songs.filter((s) => !(s.genre || "").trim()).length;
-    const willProcess = Math.min(n, missingBefore || n);
+    const willProcess = Math.min(n, songs.length || n);
     if (
       !confirm(
-        `Fill genres from MusicBrainz for up to ${willProcess} song${willProcess === 1 ? "" : "s"} with empty genre?\n\n` +
-          `Free (no OpenAI). Songs that already have a genre are skipped.`
+        `Overwrite genre tags from MusicBrainz for up to ${willProcess} song${willProcess === 1 ? "" : "s"}?\n\n` +
+          `Prioritizes leftover junk (e.g. A Cappella) and blanks first, then other tracks. ` +
+          `Official genres only — blank if MusicBrainz has none. Free — no OpenAI.`
       )
     ) {
       return;
@@ -637,26 +694,29 @@
 
     const btn = fillGenresBtn;
     btn.disabled = true;
-    setStatus(`Filling genres for up to ${n} song${n === 1 ? "" : "s"} (MusicBrainz)…`);
+    setStatus(`Refilling genres for up to ${n} song${n === 1 ? "" : "s"} (MusicBrainz)…`);
     try {
-      const data = await api(`/api/genre/batch?limit=${n}`, { method: "POST" });
+      const data = await api(`/api/genre/batch?limit=${n}&force=true`, { method: "POST" });
       await loadSongs();
       const applied = data.applied || 0;
       const processed = data.processed || 0;
       const failed = data.failed || 0;
-      const missingAfter = songs.filter((s) => !(s.genre || "").trim()).length;
+      const junk = data.remaining_junk ?? 0;
+      const blank = data.remaining_blank ?? 0;
       const detail =
-        `Wrote genre on ${applied} of ${processed} song${processed === 1 ? "" : "s"}` +
-        (failed ? `; ${failed} without a MusicBrainz genre` : "") +
-        `. About ${missingAfter} still missing` +
-        (missingBefore ? ` (was ${missingBefore} in this view)` : "") +
-        ".";
+        `Updated ${applied} of ${processed}` +
+        (failed ? `; ${failed} with no official MusicBrainz genre` : "") +
+        `. Remaining junk genres: ${junk}. Blank: ${blank}.`;
       showLookupResult({
         title: "Fill genres complete",
         detail,
-        tone: applied > 0 ? "success" : "warn",
+        tone: applied > 0 && junk === 0 ? "success" : applied > 0 ? "success" : "warn",
       });
-      setStatus("Fill genres complete");
+      setStatus(
+        junk === 0
+          ? `Fill genres complete — no junk genres left (${blank} blank)`
+          : `Fill genres complete — ${junk} junk genre(s) still remaining`
+      );
     } catch (err) {
       showLookupResult({
         title: "Fill genres failed",

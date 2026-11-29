@@ -4,6 +4,7 @@ Improved MusicBrainz year lookup with candidate scoring and confidence.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import time
@@ -121,7 +122,14 @@ class MusicBrainzClient:
                     continue
                 print(f"  [mb] HTTP {e.code}: {url}")
                 return None
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                json.JSONDecodeError,
+                http.client.HTTPException,
+                ConnectionError,
+                OSError,
+            ) as e:
                 self._last_request = time.monotonic()
                 if attempt < retries - 1:
                     time.sleep(delay)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.parse
 
 from music_lib import (
@@ -25,6 +26,20 @@ from year_lookup import (
 )
 
 GENRE_CACHE_FILE = os.path.join(ROOT, "mb_genre_cache.json")
+
+# Leftover junk from the old folksonomy-tag fallback (and close variants).
+_SUSPICIOUS_GENRE_RE = re.compile(
+    r"a\s*capp?ella|2008\s+universal\s+fire\s+victim",
+    re.IGNORECASE,
+)
+
+
+def is_suspicious_genre(genre: str | None) -> bool:
+    """True for known junk leftover genre tags that should be force-refilled first."""
+    text = (genre or "").strip()
+    if not text:
+        return False
+    return bool(_SUSPICIOUS_GENRE_RE.search(text))
 
 
 def load_genre_cache() -> dict:
@@ -109,16 +124,13 @@ class GenreLookup:
         save_genre_cache(self.cache)
 
     def fetch_entity_genres(self, entity: str, mbid: str) -> list[dict] | None:
-        """Return genre/tag list, or None on transport/API failure."""
-        params = urllib.parse.urlencode({"inc": "genres+tags", "fmt": "json"})
+        """Return official MusicBrainz genres only (never folksonomy tags)."""
+        params = urllib.parse.urlencode({"inc": "genres", "fmt": "json"})
         url = f"https://musicbrainz.org/ws/2/{entity}/{mbid}?{params}"
         data = self.mb._get_json(url)
         if not data or data.get("error"):
             return None
-        genres = data.get("genres") or []
-        if genres:
-            return genres
-        return data.get("tags") or []
+        return data.get("genres") or []
 
     def genres_for_artist(self, artist: str, artist_mbid: str | None) -> tuple[str | None, bool]:
         """
@@ -244,6 +256,18 @@ class GenreLookup:
                 "reason": "missing_artist",
             }
 
+        # Reuse cached artist genre (avoids a recording search per track in batches).
+        cached = self._cache_get_artist(artist, None)
+        if cached is not None and cached.get("genre"):
+            return {
+                "ok": True,
+                "genre": cached.get("genre"),
+                "source": "mb-artist",
+                "reason": "artist_genre_cache",
+                "artist_mbid": cached.get("mbid"),
+                "release_group_mbid": None,
+            }
+
         hint = self._search_recording_hint(artist, title) if title else None
         artist_mbid = (hint or {}).get("artist_mbid")
         rg_mbid = (hint or {}).get("release_group_mbid")
@@ -322,6 +346,16 @@ def fill_genre_for_path(
             "song": song_summary(path),
         }
     if not genre:
+        if force and existing:
+            song = apply_genre(path, "", force=True)
+            return {
+                "skipped": False,
+                "applied": True,
+                "reason": "cleared_no_genre",
+                "genre": "",
+                "source": None,
+                "song": song,
+            }
         return {
             "skipped": False,
             "applied": False,

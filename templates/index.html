@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/app.css?v=3" />
+  <link rel="stylesheet" href="/static/app.css?v=6" />
 </head>
 <body>
   <div class="page">
@@ -48,12 +48,14 @@
       </label>
       <label class="field">
         <span>Batch size</span>
-        <select id="batch-size" title="How many songs Lookup batch processes per click">
+        <select id="batch-size" title="How many songs Lookup / Fill genres processes per click">
           <option value="5">5</option>
           <option value="10" selected>10</option>
           <option value="25">25</option>
           <option value="50">50</option>
           <option value="100">100</option>
+          <option value="250">250</option>
+          <option value="500">500</option>
         </select>
       </label>
       <div class="field columns-field">
@@ -65,7 +67,9 @@
       </div>
       <div class="toolbar-actions">
         <button type="button" class="btn ghost" id="btn-lookup-batch" title="Query MusicBrainz + OpenAI for the next N unverified songs (see Batch size). Does not process the whole library in one click.">Lookup batch</button>
-        <button type="button" class="btn ghost" id="btn-fill-genres" title="Fill empty genre tags from MusicBrainz for the next N songs (see Batch size). Free — no OpenAI tokens. Skips songs that already have a genre.">Fill genres</button>
+        <button type="button" class="btn ghost" id="btn-fill-genres" title="Overwrite genre tags from MusicBrainz official genres for the next N songs (see Batch size). Prioritizes leftover junk (e.g. A Cappella) and blanks first. Free — no OpenAI.">Fill genres</button>
+        <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
+        <input type="file" id="match-csv-input" accept=".csv,text/csv" hidden />
         <button type="button" class="btn ghost" id="btn-apply-dry" title="Show how many unverified high-confidence suggestions would be written to tags and filenames, without making changes.">Preview apply high</button>
         <button type="button" class="btn primary" id="btn-apply" title="Write suggested years for unverified high-confidence songs to tags and filenames, then mark them verified.">Apply high</button>
       </div>
@@ -157,6 +161,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=3"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>
