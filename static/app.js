@@ -10,6 +10,7 @@
   const statusEl = $("status");
   const lookupBatchBtn = $("btn-lookup-batch");
   const fillGenresBtn = $("btn-fill-genres");
+  const rescanBtn = $("btn-rescan");
   const matchCsvBtn = $("btn-match-csv");
   const matchCsvInput = $("match-csv-input");
   const lookupResultEl = $("lookup-result");
@@ -624,6 +625,53 @@
     }
   });
 
+  rescanBtn.addEventListener("click", async () => {
+    if (
+      !confirm(
+        "Scan music/ for files not yet ingested and run year lookup + genre fill?\n\n" +
+          "Drop .mp3/.flac into music/ first. Files already shown in the table can still be new if they haven’t been ingested. Previously ingested tracks are skipped."
+      )
+    ) {
+      return;
+    }
+    const btn = rescanBtn;
+    btn.disabled = true;
+    setStatus("Scanning for new songs and ingesting…");
+    try {
+      const data = await api("/api/library/rescan?ingest=true", { method: "POST" });
+      await loadSongs();
+      const n = data.new_count || 0;
+      const yearApplied = data.year_applied || 0;
+      const yearLooked = data.year_looked_up || 0;
+      const genreApplied = data.genre_applied || 0;
+      const needing = data.needing_review ?? libraryTotals().needingReview;
+      const dupes = data.duplicates || [];
+      let detail =
+        n === 0
+          ? "No new files found in music/."
+          : `Found ${n} new song${n === 1 ? "" : "s"}; looked up years on ${yearLooked} (auto-applied ${yearApplied}); genres on ${genreApplied}. About ${needing} still need review.`;
+      if (dupes.length) {
+        detail += ` Warning: ${dupes.length} possible duplicate${dupes.length === 1 ? "" : "s"} (same artist/title as an existing track).`;
+      }
+      showLookupResult({
+        title: n === 0 ? "Rescan complete" : "Ingest complete",
+        detail,
+        tone: n === 0 ? "muted" : yearApplied > 0 || genreApplied > 0 ? "success" : "warn",
+      });
+      setStatus(n === 0 ? "No new songs" : `Ingested ${n} new song${n === 1 ? "" : "s"}`);
+      updateBatchTooltip();
+    } catch (err) {
+      showLookupResult({
+        title: "Rescan failed",
+        detail: err.message,
+        tone: "error",
+      });
+      setStatus(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   matchCsvBtn.addEventListener("click", () => {
     matchCsvInput.value = "";
     matchCsvInput.click();
@@ -703,19 +751,43 @@
       const failed = data.failed || 0;
       const junk = data.remaining_junk ?? 0;
       const blank = data.remaining_blank ?? 0;
-      const detail =
+      const results = data.results || [];
+      const updated = results.filter((r) => r.applied);
+      const cleared = updated.filter((r) => !(r.genre || "").trim());
+      const withGenre = updated.filter((r) => (r.genre || "").trim());
+      const maxList = 25;
+      const lines = [
         `Updated ${applied} of ${processed}` +
-        (failed ? `; ${failed} with no official MusicBrainz genre` : "") +
-        `. Remaining junk genres: ${junk}. Blank: ${blank}.`;
+          (failed ? `; ${failed} with no official MusicBrainz genre` : "") +
+          `. Remaining junk: ${junk}. Blank: ${blank}.`,
+      ];
+      if (withGenre.length) {
+        lines.push("", "Set genre:");
+        withGenre.slice(0, maxList).forEach((r) => {
+          lines.push(`• ${r.artist} — ${r.title} → ${r.genre}`);
+        });
+        if (withGenre.length > maxList) {
+          lines.push(`…and ${withGenre.length - maxList} more`);
+        }
+      }
+      if (cleared.length) {
+        lines.push("", "Cleared (no official MB genre):");
+        cleared.slice(0, maxList).forEach((r) => {
+          lines.push(`• ${r.artist} — ${r.title}`);
+        });
+        if (cleared.length > maxList) {
+          lines.push(`…and ${cleared.length - maxList} more`);
+        }
+      }
       showLookupResult({
         title: "Fill genres complete",
-        detail,
-        tone: applied > 0 && junk === 0 ? "success" : applied > 0 ? "success" : "warn",
+        detail: lines.join("\n"),
+        tone: applied > 0 ? "success" : "warn",
       });
       setStatus(
-        junk === 0
-          ? `Fill genres complete — no junk genres left (${blank} blank)`
-          : `Fill genres complete — ${junk} junk genre(s) still remaining`
+        applied > 0
+          ? `Fill genres: updated ${applied} song${applied === 1 ? "" : "s"}`
+          : "Fill genres: no tags changed"
       );
     } catch (err) {
       showLookupResult({

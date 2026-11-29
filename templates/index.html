@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/app.css?v=6" />
+  <link rel="stylesheet" href="/static/app.css?v=9" />
 </head>
 <body>
   <div class="page">
@@ -68,6 +68,7 @@
       <div class="toolbar-actions">
         <button type="button" class="btn ghost" id="btn-lookup-batch" title="Query MusicBrainz + OpenAI for the next N unverified songs (see Batch size). Does not process the whole library in one click.">Lookup batch</button>
         <button type="button" class="btn ghost" id="btn-fill-genres" title="Overwrite genre tags from MusicBrainz official genres for the next N songs (see Batch size). Prioritizes leftover junk (e.g. A Cappella) and blanks first. Free — no OpenAI.">Fill genres</button>
+        <button type="button" class="btn ghost" id="btn-rescan" title="Ingest files not yet processed (year lookup + genre). Works even if they already appear in the table from a refresh.">Rescan / Ingest</button>
         <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
         <input type="file" id="match-csv-input" accept=".csv,text/csv" hidden />
         <button type="button" class="btn ghost" id="btn-apply-dry" title="Show how many unverified high-confidence suggestions would be written to tags and filenames, without making changes.">Preview apply high</button>
@@ -161,6 +162,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

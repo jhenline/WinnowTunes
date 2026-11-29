@@ -27,9 +27,12 @@ from music_lib import (
     ROOT,
     apply_metadata_fix,
     apply_year_fix,
+    find_duplicate_paths,
     get_library_summaries,
     get_songs,
+    list_new_song_paths,
     load_meta,
+    mark_paths_ingested,
     resolve_path_by_id,
     save_meta,
     seed_meta_for_songs,
@@ -509,6 +512,151 @@ def api_genre_batch(
         "remaining_junk": remaining_junk,
         "remaining_blank": remaining_blank,
         "results": results,
+    }
+
+
+@app.post("/api/library/rescan")
+def api_library_rescan(
+    ingest: bool = Query(
+        default=True,
+        description="If true, run year lookup + genre fill on newly detected files",
+    ),
+):
+    """
+    Detect files in music/ not yet through Rescan/Ingest (separate from UI listing).
+    With ingest=true (default), seed meta and run year + genre pipelines on those only.
+    """
+    new_paths = list_new_song_paths()
+    duplicates = find_duplicate_paths(new_paths)
+
+    if not new_paths:
+        # Still refresh summaries so deleted files drop out of the index
+        songs = _list_songs()
+        needing = sum(
+            1
+            for s in songs
+            if not s.get("verified")
+            and s.get("confidence") in ("low", "medium", "missing")
+        )
+        return {
+            "new_count": 0,
+            "ingested": ingest,
+            "year_looked_up": 0,
+            "year_applied": 0,
+            "genre_applied": 0,
+            "needing_review": needing,
+            "duplicates": [],
+            "new_songs": [],
+            "skipped_unsupported": 0,
+        }
+
+    # Seed meta for newcomers only, then index them for display
+    seed_meta_for_songs(new_paths)
+    get_library_summaries()
+
+    year_looked_up = 0
+    year_applied = 0
+    genre_applied = 0
+    new_songs_out: list[dict] = []
+    finalized_paths: list[str] = []
+
+    if ingest:
+        lookup = GenreLookup(mb=_mb)
+        for path in new_paths:
+            if not os.path.isfile(path):
+                continue
+            path_after = path
+            try:
+                out = run_combined_lookup(path, mb=_mb, force=False)
+            except Exception as e:
+                new_songs_out.append(
+                    {
+                        "filename": os.path.basename(path),
+                        "error": f"year_lookup:{e}",
+                    }
+                )
+                finalized_paths.append(path)
+                continue
+            if not out.get("skipped"):
+                year_looked_up += 1
+            if out.get("applied"):
+                year_applied += 1
+
+            # Path may have changed after rename on auto-apply
+            song = out.get("song") or {}
+            path_after = song.get("path") or path
+            if not os.path.isfile(path_after):
+                sid = song.get("id")
+                resolved = resolve_path_by_id(sid) if sid else None
+                path_after = resolved or path_after
+
+            try:
+                gout = fill_genre_for_path(path_after, lookup=lookup, force=False)
+            except Exception as e:
+                new_songs_out.append(
+                    {
+                        "id": song.get("id"),
+                        "artist": song.get("artist"),
+                        "title": song.get("title"),
+                        "filename": os.path.basename(path_after),
+                        "year_applied": out.get("applied", False),
+                        "error": f"genre:{e}",
+                    }
+                )
+                finalized_paths.append(path_after)
+                continue
+
+            if gout.get("applied"):
+                genre_applied += 1
+            song = gout.get("song") or song
+            path_after = song.get("path") or path_after
+            finalized_paths.append(path_after)
+            new_songs_out.append(
+                {
+                    "id": song.get("id"),
+                    "artist": song.get("artist"),
+                    "title": song.get("title"),
+                    "year": song.get("year"),
+                    "genre": song.get("genre") or "",
+                    "confidence": song.get("confidence"),
+                    "verified": bool(song.get("verified")),
+                    "filename": song.get("filename") or os.path.basename(path_after),
+                    "year_applied": out.get("applied", False),
+                    "genre_applied": gout.get("applied", False),
+                }
+            )
+        # Mark attempted paths ingested so listing alone won't leave them pending forever
+        mark_paths_ingested(finalized_paths or new_paths)
+    else:
+        for path in new_paths:
+            s = song_summary(path)
+            new_songs_out.append(_public_song(s))
+
+    songs = _list_songs()
+    needing = sum(
+        1
+        for s in songs
+        if not s.get("verified")
+        and s.get("confidence") in ("low", "medium", "missing")
+    )
+
+    return {
+        "new_count": len(new_paths),
+        "ingested": ingest,
+        "year_looked_up": year_looked_up,
+        "year_applied": year_applied,
+        "genre_applied": genre_applied,
+        "needing_review": needing,
+        "duplicates": [
+            {
+                "filename": d["filename"],
+                "artist": d["artist"],
+                "title": d["title"],
+                "existing_filename": d["existing_filename"],
+            }
+            for d in duplicates
+        ],
+        "new_songs": new_songs_out,
     }
 
 

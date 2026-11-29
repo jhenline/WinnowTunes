@@ -17,6 +17,10 @@ songs_meta.json
 library_index.json
 library_index.json.tmp
 
+# Paths that have completed Rescan/Ingest (year+genre)
+ingested_paths.json
+ingested_paths.json.tmp
+
 # Config (optional: remove this line if you want to track curate_config.json)
 curate_config.json
 

@@ -21,13 +21,14 @@ MUSIC_DIR = os.path.join(ROOT, "music")
 CACHE_FILE = os.path.join(ROOT, "mb_year_cache.json")
 META_FILE = os.path.join(ROOT, "songs_meta.json")
 LIBRARY_INDEX_FILE = os.path.join(ROOT, "library_index.json")
+INGESTED_PATHS_FILE = os.path.join(ROOT, "ingested_paths.json")
 PROGRESS_FILE = os.path.join(ROOT, "curate_progress.txt")
 EXTENSIONS = (".mp3", ".flac")
 LIBRARY_INDEX_VERSION = 1
-
 # Process-lifetime library index: path → {mtime_ns, size, tags, summary}
 _library_index: dict | None = None
 _library_index_dirty = False
+_ingested_paths: set[str] | None = None
 UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 YEAR_RE = re.compile(r"(19|20)\d{2}")
 # NNN - Artist - Title - Year
@@ -1025,6 +1026,126 @@ def refresh_library_cache_entry(
     }
     _library_index_dirty = True
     return summary
+
+
+def _bootstrap_ingested_paths() -> set[str]:
+    """
+    First-run ingested set: tracks already using the curated rename pattern
+    `NNN - Artist - Title - Year.ext`. Raw/unnormalized drops stay pending so
+    Rescan can still ingest them after the UI has listed them.
+    """
+    ingested: set[str] = set()
+    for path in get_songs():
+        if parse_renamed_filename(path):
+            ingested.add(os.path.abspath(path))
+            ingested.add(path)
+    return ingested
+
+
+def load_ingested_paths() -> set[str]:
+    global _ingested_paths
+    if _ingested_paths is not None:
+        return _ingested_paths
+    if not os.path.isfile(INGESTED_PATHS_FILE):
+        _ingested_paths = _bootstrap_ingested_paths()
+        save_ingested_paths(_ingested_paths)
+        return _ingested_paths
+    try:
+        with open(INGESTED_PATHS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        paths = data.get("paths") if isinstance(data, dict) else data
+        _ingested_paths = {str(p) for p in (paths or []) if p}
+    except (json.JSONDecodeError, OSError):
+        _ingested_paths = _bootstrap_ingested_paths()
+        save_ingested_paths(_ingested_paths)
+    return _ingested_paths
+
+
+def save_ingested_paths(paths: set[str] | None = None) -> None:
+    global _ingested_paths
+    if paths is not None:
+        _ingested_paths = set(paths)
+    current = load_ingested_paths()
+    payload = {"paths": sorted(current)}
+    tmp = INGESTED_PATHS_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, INGESTED_PATHS_FILE)
+
+
+def mark_paths_ingested(paths: list[str]) -> None:
+    """Record that these files have been through Rescan/Ingest."""
+    ingested = load_ingested_paths()
+    before = len(ingested)
+    for path in paths:
+        if path:
+            ingested.add(os.path.abspath(path))
+            ingested.add(path)
+    if len(ingested) != before:
+        save_ingested_paths(ingested)
+
+
+def list_new_song_paths() -> list[str]:
+    """
+    Paths under music/ that have not been through Rescan/Ingest yet.
+
+    Separate from library_index: merely appearing in the UI (listing) does not
+    mark a file ingested, so Rescan can still find recently dropped tracks.
+    """
+    ingested = load_ingested_paths()
+    out = []
+    for path in get_songs():
+        abs_path = os.path.abspath(path)
+        if abs_path not in ingested and path not in ingested:
+            out.append(path)
+    return out
+
+
+def find_duplicate_paths(new_paths: list[str]) -> list[dict]:
+    """
+    Among new_paths, find files whose normalized artist|title already exists
+    on an indexed library track. Returns warning dicts (does not delete).
+    """
+    from csv_match import normalize_name  # local import avoids cycles at module load
+
+    if not new_paths:
+        return []
+
+    idx = _ensure_library_index()
+    new_set = set(new_paths)
+    key_to_existing: dict[str, str] = {}
+    for path, entry in (idx.get("entries") or {}).items():
+        if path in new_set:
+            continue
+        summary = entry.get("summary") or {}
+        tags = entry.get("tags") or {}
+        artist = summary.get("artist") or tags.get("artist") or ""
+        title = summary.get("title") or tags.get("title") or ""
+        key = f"{normalize_name(artist)}|{normalize_name(title)}"
+        if key and key != "|":
+            key_to_existing.setdefault(key, path)
+
+    dupes = []
+    for path in new_paths:
+        tags = read_tags(path)
+        artist = tags.get("artist") or ""
+        title = tags.get("title") or ""
+        key = f"{normalize_name(artist)}|{normalize_name(title)}"
+        existing = key_to_existing.get(key)
+        if not existing:
+            continue
+        dupes.append(
+            {
+                "path": path,
+                "artist": artist,
+                "title": title,
+                "existing_path": existing,
+                "existing_filename": os.path.basename(existing),
+                "filename": os.path.basename(path),
+            }
+        )
+    return dupes
 
 
 def get_library_summaries(*, force: bool = False) -> list[dict]:
