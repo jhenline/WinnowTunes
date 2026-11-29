@@ -127,6 +127,18 @@ cd /path/to/music
 # open http://127.0.0.1:8765
 ```
 
+Bind host/port via env (defaults: `127.0.0.1:8765`, reload on):
+
+```bash
+HOST=0.0.0.0 PORT=8765 RELOAD=0 .venv/bin/python webapp.py
+```
+
+### Run on a Debian / Ubuntu server
+
+To keep the UI up 24/7 and open it from multiple machines, install on a always-on host. See **[deploy/README.md](deploy/README.md)** for clone/venv, `rsync` of `music/` + curation state, a **systemd** unit (`deploy/winnowtunes.service`), and optional **nginx** basic auth (`deploy/nginx-winnowtunes.conf`).
+
+The app has **no built-in login** — use a trusted LAN, Tailscale/VPN, or reverse-proxy auth before exposing it beyond your network.
+
 ### What you can do
 
 - Search / filter by confidence (`Needs review`, verified, high, medium, low, missing)
@@ -205,6 +217,7 @@ WinnowTunes/
 ├── retag_album.py           # One-album retag for Plex
 ├── webapp.py                # Year review UI
 ├── templates/ / static/     # UI assets
+├── deploy/                  # systemd + nginx for a Debian/Ubuntu host
 ├── mb_year_cache.json       # MusicBrainz year cache
 ├── songs_meta.json          # Confidence / verified years
 └── music/                   # Your .mp3 and .flac files

@@ -763,7 +763,17 @@ def api_apply_high_confidence(body: BatchApplyBody):
 def main():
     import uvicorn
 
-    uvicorn.run("webapp:app", host="127.0.0.1", port=8765, reload=True)
+    # Local default: loopback + reload. On a server, set HOST=0.0.0.0 and RELOAD=0
+    # (or use the systemd unit in deploy/).
+    host = (os.environ.get("HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    port = int((os.environ.get("PORT") or "8765").strip() or "8765")
+    reload = (os.environ.get("RELOAD") or "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    uvicorn.run("webapp:app", host=host, port=port, reload=reload)
 
 
 if __name__ == "__main__":

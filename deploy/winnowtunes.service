@@ -1,0 +1,22 @@
+[Unit]
+Description=WinnowTunes year-review UI (Coda)
+After=network.target
+
+[Service]
+Type=simple
+User=winnow
+Group=winnow
+WorkingDirectory=/opt/winnowtunes
+EnvironmentFile=-/opt/winnowtunes/.env
+# Loopback + nginx/Caddy in front is safest. For direct LAN access, change
+# --host to 0.0.0.0 and open the firewall (ufw allow 8765/tcp).
+ExecStart=/opt/winnowtunes/.venv/bin/uvicorn webapp:app --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=5
+
+# Soft hardening (paths under WorkingDirectory stay writable for music/ + JSON state)
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
