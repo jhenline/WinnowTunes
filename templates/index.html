@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Coda</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=Syne:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/app.css?v=3" />
+</head>
+<body>
+  <div class="page">
+    <header class="hero">
+      <h1 class="brand">Coda</h1>
+      <div class="hero-stats" id="stats" aria-live="polite"></div>
+    </header>
+
+    <section class="toolbar" aria-label="Filters">
+      <label class="field search">
+        <span>Search</span>
+        <input type="search" id="search" placeholder="Artist or title…" autocomplete="off" />
+      </label>
+      <label class="field">
+        <span>Filter</span>
+        <select id="confidence">
+          <option value="" selected>All</option>
+          <option value="needs_review">Needs review</option>
+          <option value="verified">Verified</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+          <option value="missing">Missing</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Sort</span>
+        <select id="sort">
+          <option value="track">Track #</option>
+          <option value="year">Year</option>
+          <option value="artist">Artist</option>
+          <option value="title">Title</option>
+          <option value="genre">Genre</option>
+          <option value="duration">Duration</option>
+          <option value="format">Format</option>
+          <option value="confidence">Confidence</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>Batch size</span>
+        <select id="batch-size" title="How many songs Lookup batch processes per click">
+          <option value="5">5</option>
+          <option value="10" selected>10</option>
+          <option value="25">25</option>
+          <option value="50">50</option>
+          <option value="100">100</option>
+        </select>
+      </label>
+      <div class="field columns-field">
+        <span>Columns</span>
+        <details class="columns-menu" id="columns-menu">
+          <summary class="columns-summary">Show / hide</summary>
+          <div class="columns-panel" id="columns-panel"></div>
+        </details>
+      </div>
+      <div class="toolbar-actions">
+        <button type="button" class="btn ghost" id="btn-lookup-batch" title="Query MusicBrainz + OpenAI for the next N unverified songs (see Batch size). Does not process the whole library in one click.">Lookup batch</button>
+        <button type="button" class="btn ghost" id="btn-fill-genres" title="Fill empty genre tags from MusicBrainz for the next N songs (see Batch size). Free — no OpenAI tokens. Skips songs that already have a genre.">Fill genres</button>
+        <button type="button" class="btn ghost" id="btn-apply-dry" title="Show how many unverified high-confidence suggestions would be written to tags and filenames, without making changes.">Preview apply high</button>
+        <button type="button" class="btn primary" id="btn-apply" title="Write suggested years for unverified high-confidence songs to tags and filenames, then mark them verified.">Apply high</button>
+      </div>
+    </section>
+
+    <div class="lookup-result" id="lookup-result" hidden role="status" aria-live="polite">
+      <div class="lookup-result-body">
+        <strong class="lookup-result-title" id="lookup-result-title"></strong>
+        <p class="lookup-result-detail" id="lookup-result-detail"></p>
+      </div>
+      <button type="button" class="lookup-result-dismiss" id="lookup-result-dismiss" title="Dismiss" aria-label="Dismiss">×</button>
+    </div>
+
+    <div class="player-bar" id="player-bar" hidden>
+      <div class="player-top">
+        <div class="now-playing" id="now-playing"></div>
+        <div class="player-controls">
+          <button type="button" class="btn tiny" id="btn-pause" title="Pause / resume">Pause</button>
+          <button type="button" class="btn tiny" id="btn-stop" title="Stop playback">Stop</button>
+        </div>
+      </div>
+      <div class="player-scrub">
+        <span class="player-time" id="player-time-elapsed">0:00</span>
+        <input
+          type="range"
+          id="player-scrubber"
+          class="scrubber"
+          min="0"
+          max="0"
+          value="0"
+          step="0.1"
+          aria-label="Seek"
+        />
+        <span class="player-time" id="player-time-duration">0:00</span>
+      </div>
+      <audio id="player" preload="none"></audio>
+    </div>
+
+    <section class="table-wrap">
+      <table class="songs" id="songs-table">
+        <thead>
+          <tr>
+            <th data-col="track">#</th>
+            <th data-col="artist">Artist</th>
+            <th data-col="title">Title</th>
+            <th data-col="year">Year</th>
+            <th data-col="genre">Genre</th>
+            <th data-col="duration">Duration</th>
+            <th data-col="format">Format</th>
+            <th data-col="confidence">Confidence</th>
+            <th data-col="source">Source</th>
+            <th data-col="actions">Actions</th>
+          </tr>
+        </thead>
+        <tbody id="songs-body">
+          <tr><td colspan="10" class="empty">Loading songs…</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <p class="status" id="status" role="status"></p>
+  </div>
+
+  <dialog id="edit-dialog">
+    <form method="dialog" id="edit-form">
+      <h2>Edit metadata</h2>
+      <p class="dialog-song" id="edit-song-label"></p>
+      <label class="field">
+        <span>Artist</span>
+        <input type="text" id="edit-artist" required />
+      </label>
+      <label class="field">
+        <span>Title</span>
+        <input type="text" id="edit-title" required />
+      </label>
+      <label class="field">
+        <span>Year</span>
+        <input type="number" id="edit-year" min="1900" max="2100" required />
+      </label>
+      <label class="field">
+        <span>Notes</span>
+        <input type="text" id="edit-notes" placeholder="Optional note" />
+      </label>
+      <div id="edit-candidates" class="candidates"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="edit-cancel" value="cancel">Cancel</button>
+        <button type="submit" class="btn primary" value="save">Save &amp; verify</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js?v=3"></script>
+</body>
+</html>

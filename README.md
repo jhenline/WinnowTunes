@@ -104,7 +104,56 @@ Files are re-encoded in place (MP3 at 320 kbps, FLAC lossless). Back up the `mus
 
 ---
 
-## 3. Plex album retagger (`retag_album.py`)
+## 3. Year review UI (`webapp.py`)
+
+Local web UI to browse every track, fix wrong years, mark them verified, and re-query **MusicBrainz + OpenAI** with confidence scoring.
+
+### Requirements
+
+- Same venv as retag: `pip install -r requirements.txt` (FastAPI, uvicorn, jinja2, mutagen, openai, python-dotenv)
+- Optional but recommended: `OPENAI_API_KEY` in a gitignored `.env` in this folder (optional `OPENAI_MODEL`, default `gpt-4o-mini`)
+
+```bash
+# .env
+OPENAI_API_KEY=sk-...
+# OPENAI_MODEL=gpt-4o-mini
+```
+
+### Usage
+
+```bash
+cd /path/to/music
+.venv/bin/python webapp.py
+# open http://127.0.0.1:8765
+```
+
+### What you can do
+
+- Search / filter by confidence (`Needs review`, verified, high, medium, low, missing)
+- Edit artist/title/year — writes **tags**, updates the filename, updates cache/meta, marks **verified**
+- **Verify** accepts the current year without changing it
+- **Play** previews the local file in the browser
+- **Lookup** / **Lookup batch** query MusicBrainz **and** OpenAI:
+  - If both agree on the year → **auto-apply** year + OpenAI artist/title to tags/filename and mark verified
+  - If they disagree or only one has a year → update suggestions in `songs_meta.json` only (review in Edit)
+  - Verified songs are skipped unless forced
+- **Preview apply high** / **Apply high** writes remaining high-confidence suggestions and verifies them
+
+### Confidence
+
+| Value | Meaning |
+|-------|---------|
+| `verified` | You confirmed it, or MB+OpenAI agreed and auto-applied |
+| `high` | MusicBrainz and OpenAI agree on the year |
+| `medium` | Sources disagree, or only one source has a year |
+| `low` | Tag/filename fallback or weak match |
+| `missing` | No year found |
+
+Verified entries in `songs_meta.json` are never auto-overwritten by lookups (unless force). `retag_album.py` prefers verified/high meta years before MusicBrainz.
+
+---
+
+## 4. Plex album retagger (`retag_album.py`)
 
 Retags every track in `music/` as one compilation album so Plex can play them in order. Track numbers are assigned by **original release year** (oldest first). Tagging does not rename files; renaming is an optional second step.
 
@@ -117,7 +166,7 @@ Retags every track in `music/` as one compilation album so Plex can play them in
 
 ```bash
 cd /path/to/music
-.venv/bin/python retag_album.py --dry-run          # preview order + year source (mb/tag/missing)
+.venv/bin/python retag_album.py --dry-run          # preview order + year source (meta/mb/tag/missing)
 .venv/bin/python retag_album.py                    # write tags
 .venv/bin/python retag_album.py --rename --dry-run # preview renames from tags
 .venv/bin/python retag_album.py --rename           # rename files
@@ -128,10 +177,10 @@ Rename pattern: `001 - Survivor - Eye of the Tiger - 1982.mp3` (zero-padded trac
 Optional flags:
 
 - `--album "..."` / `--album-artist "..."` — override defaults (`Greatest Hits of 70s and 80s` / `Various Artists`)
-- `--no-musicbrainz` — sort using embedded `originalyear`/`date` only (often reissue years)
+- `--no-musicbrainz` — use songs_meta + embedded years only
 - `--force` — with `--rename`, allow renaming even if track numbers are not unique `1…N`
 
-Year resolution: MusicBrainz earliest release year → cache → embedded tags → missing (sorted last).
+Year resolution: `songs_meta` verified/high → MusicBrainz cache/lookup → embedded tags → missing (sorted last).
 
 ### Plex
 
@@ -146,17 +195,19 @@ Year resolution: MusicBrainz earliest release year → cache → embedded tags �
 ```
 WinnowTunes/
 ├── README.md
-├── requirements.txt         # mutagen for retag_album.py
-├── curate_music.py          # WinnowTunes app
+├── requirements.txt         # mutagen, fastapi, uvicorn, jinja2
+├── curate_music.py          # Terminal curator
 ├── curate_config.json       # Optional: auto_skip on/off
-├── curate_config.json.example
 ├── curate_progress.txt      # Progress (kept songs)
 ├── normalize_volume.py      # Volume normalizer
+├── music_lib.py             # Shared tags / meta helpers
+├── year_lookup.py           # MusicBrainz + confidence
 ├── retag_album.py           # One-album retag for Plex
-├── mb_year_cache.json       # Created by retag_album.py
+├── webapp.py                # Year review UI
+├── templates/ / static/     # UI assets
+├── mb_year_cache.json       # MusicBrainz year cache
+├── songs_meta.json          # Confidence / verified years
 └── music/                   # Your .mp3 and .flac files
-    ├── Song One.mp3
-    └── ...
 ```
 
 ---
@@ -165,5 +216,5 @@ WinnowTunes/
 
 1. **(Optional)** Normalize volume: `python3 normalize_volume.py` (consider `--dry-run` first).
 2. Run WinnowTunes: `python3 curate_music.py` — keep (k) or delete (d); quit (q) anytime.
-3. Run WinnowTunes again later; it will skip songs already kept and continue from the rest.
-4. **(Optional)** For Plex as one album: `.venv/bin/python retag_album.py --dry-run`, then `.venv/bin/python retag_album.py`, then optionally `.venv/bin/python retag_album.py --rename`.
+3. Fix years in the UI: `.venv/bin/python webapp.py` → verify / correct → optional MB lookup batch.
+4. For Plex as one album: `.venv/bin/python retag_album.py --dry-run`, then `.venv/bin/python retag_album.py`, then optionally `.venv/bin/python retag_album.py --rename`.

@@ -7,8 +7,23 @@ curate_progress.txt
 # MusicBrainz year cache from retag_album.py
 mb_year_cache.json
 
+# MusicBrainz genre cache (artist / release-group)
+mb_genre_cache.json
+
+# Per-song year confidence / verification (local curation state)
+songs_meta.json
+
+# Cached tag/summary index for fast UI listing
+library_index.json
+library_index.json.tmp
+
 # Config (optional: remove this line if you want to track curate_config.json)
 curate_config.json
+
+# Secrets
+.env
+.env.*
+!.env.example
 
 # Python
 __pycache__/

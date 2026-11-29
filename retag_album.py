@@ -2,9 +2,9 @@
 """
 Retag all tracks in music/ as one compilation album for Plex.
 
-Orders tracks by original release year (MusicBrainz lookup, then embedded
-originalyear/date fallback). Writes album, album artist, disc, track numbers,
-and year in place — no re-encode.
+Orders tracks by original release year (songs_meta verified/high → MusicBrainz
+cache/lookup → embedded originalyear/date). Writes album, album artist, disc,
+track numbers, and year in place — no re-encode.
 
 Optional separate step: rename files from tags to
   NNN - Artist - Title - Year.ext
@@ -23,236 +23,26 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import json
 import os
-import re
 import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
 
-from mutagen.easyid3 import EasyID3
-from mutagen.flac import FLAC
-from mutagen.id3 import ID3, ID3NoHeaderError, TDOR, TORY, TCMP, TXXX
-
-MUSIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "music")
-CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mb_year_cache.json")
-PROGRESS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "curate_progress.txt")
-EXTENSIONS = (".mp3", ".flac")
-UNSAFE_FILENAME_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
-
-DEFAULT_ALBUM = "Greatest Hits of 70s and 80s"
-DEFAULT_ALBUM_ARTIST = "Various Artists"
-
-MB_USER_AGENT = "WinnowTunes/1.0 (local; retag_album.py)"
-MB_RATE_LIMIT_SECS = 1.1
-YEAR_RE = re.compile(r"(19|20)\d{2}")
-
-# Ensure EasyID3 keys we need are registered (idempotent if already present).
-for _key, _frame in (
-    ("albumartist", "TPE2"),
-    ("discnumber", "TPOS"),
-    ("date", "TDRC"),
-):
-    if _key not in EasyID3.valid_keys:
-        EasyID3.RegisterTextKey(_key, _frame)
-
-
-def get_songs():
-    """Return sorted list of full paths to all .mp3 and .flac files."""
-    if not os.path.isdir(MUSIC_DIR):
-        return []
-    songs = []
-    for name in os.listdir(MUSIC_DIR):
-        path = os.path.join(MUSIC_DIR, name)
-        if os.path.isfile(path) and name.lower().endswith(EXTENSIONS):
-            songs.append(path)
-    return sorted(songs)
-
-
-def load_cache():
-    if not os.path.isfile(CACHE_FILE):
-        return {}
-    try:
-        with open(CACHE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except (json.JSONDecodeError, OSError):
-        return {}
-
-
-def save_cache(cache):
-    with open(CACHE_FILE, "w", encoding="utf-8") as f:
-        json.dump(cache, f, indent=2, sort_keys=True)
-        f.write("\n")
-
-
-def cache_key(artist: str, title: str) -> str:
-    return f"{artist.strip().lower()}|{title.strip().lower()}"
-
-
-def parse_year(value) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, (list, tuple)):
-        value = value[0] if value else None
-    if value is None:
-        return None
-    m = YEAR_RE.search(str(value))
-    return int(m.group(0)) if m else None
-
-
-def parse_artist_title_from_filename(path: str) -> tuple[str, str]:
-    name = os.path.splitext(os.path.basename(path))[0]
-    # Strip trailing " (1)" style duplicates
-    name = re.sub(r"\s*\(\d+\)\s*$", "", name)
-    if " - " in name:
-        artist, title = name.split(" - ", 1)
-        return artist.strip(), title.strip()
-    return "Unknown Artist", name.strip()
-
-
-def _easy_get(audio, key: str) -> str | None:
-    try:
-        vals = audio.get(key)
-    except ValueError:
-        return None
-    if not vals:
-        return None
-    return str(vals[0]).strip() or None
-
-
-def parse_track_number(value) -> int | None:
-    if value is None:
-        return None
-    if isinstance(value, (list, tuple)):
-        value = value[0] if value else None
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    # "42/805" or "42"
-    head = text.split("/", 1)[0].strip()
-    try:
-        n = int(head)
-    except ValueError:
-        return None
-    return n if n > 0 else None
-
-
-def read_tags(path: str) -> dict:
-    """Return artist, title, originalyear, date, tracknumber from file tags."""
-    ext = os.path.splitext(path)[1].lower()
-    artist = title = originalyear = date = tracknumber = None
-
-    try:
-        if ext == ".mp3":
-            try:
-                audio = EasyID3(path)
-            except ID3NoHeaderError:
-                audio = None
-            if audio is not None:
-                artist = _easy_get(audio, "artist")
-                title = _easy_get(audio, "title")
-                date = _easy_get(audio, "date")
-                tracknumber = _easy_get(audio, "tracknumber")
-                # originalyear is not in EasyID3; read from ID3 frames
-                try:
-                    id3 = ID3(path)
-                    for frame_id in ("TDOR", "TORY", "TYER"):
-                        if frame_id in id3:
-                            originalyear = str(id3[frame_id])
-                            break
-                except Exception:
-                    pass
-        elif ext == ".flac":
-            audio = FLAC(path)
-            artist = _easy_get(audio, "artist")
-            title = _easy_get(audio, "title")
-            date = _easy_get(audio, "date") or _easy_get(audio, "year")
-            tracknumber = _easy_get(audio, "tracknumber")
-            originalyear = (
-                _easy_get(audio, "originalyear")
-                or _easy_get(audio, "originaldate")
-                or _easy_get(audio, "original date")
-            )
-    except Exception as e:
-        print(f"  [warn] could not read tags: {os.path.basename(path)}: {e}", file=sys.stderr)
-
-    if not artist or not title:
-        fa, ft = parse_artist_title_from_filename(path)
-        artist = artist or fa
-        title = title or ft
-
-    return {
-        "artist": artist,
-        "title": title,
-        "originalyear": originalyear,
-        "date": date,
-        "tracknumber": tracknumber,
-    }
-
-
-def sanitize_filename_part(text: str) -> str:
-    text = UNSAFE_FILENAME_RE.sub("-", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"-{2,}", "-", text)
-    text = text.strip(" -")
-    # Avoid leading dots (hidden files); keep trailing dots in names like "C.C."
-    text = text.lstrip(".")
-    return text or "Unknown"
-
-
-def build_rename_filename(
-    *,
-    track_num: int,
-    track_total: int,
-    artist: str,
-    title: str,
-    year: int | None,
-    ext: str,
-) -> str:
-    width = max(2, len(str(track_total)))
-    year_part = str(year) if year is not None else "????"
-    name = (
-        f"{track_num:0{width}d} - "
-        f"{sanitize_filename_part(artist)} - "
-        f"{sanitize_filename_part(title)} - "
-        f"{year_part}"
-    )
-    if not ext.startswith("."):
-        ext = "." + ext
-    return name + ext.lower()
-
-
-def update_progress_paths(renames: list[tuple[str, str]]):
-    """Rewrite curate_progress.txt paths after renames (old -> new)."""
-    if not os.path.isfile(PROGRESS_FILE) or not renames:
-        return
-    mapping = {old: new for old, new in renames}
-    try:
-        with open(PROGRESS_FILE, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return
-    changed = False
-    out = []
-    for line in lines:
-        path = line.strip()
-        if path in mapping:
-            out.append(mapping[path])
-            changed = True
-        else:
-            out.append(line)
-    if not changed:
-        return
-    try:
-        with open(PROGRESS_FILE, "w", encoding="utf-8") as f:
-            f.write("\n".join(out) + ("\n" if out else ""))
-    except OSError as e:
-        print(f"  [warn] could not update {PROGRESS_FILE}: {e}", file=sys.stderr)
+from music_lib import (
+    DEFAULT_ALBUM,
+    DEFAULT_ALBUM_ARTIST,
+    MUSIC_DIR,
+    build_rename_filename,
+    cache_key,
+    get_songs,
+    load_cache,
+    load_meta,
+    parse_track_number,
+    parse_year,
+    read_tags,
+    save_cache,
+    update_progress_paths,
+    write_tags,
+)
+from year_lookup import MusicBrainzClient, resolve_year
 
 
 def rename_from_tags(*, dry_run: bool, force: bool = False) -> int:
@@ -325,7 +115,6 @@ def rename_from_tags(*, dry_run: bool, force: bool = False) -> int:
 
     items.sort(key=lambda x: (x["track_num"], x["path"]))
 
-    # Disambiguate duplicate target names
     seen_targets: dict[str, int] = {}
     for item in items:
         target = item["new_path"]
@@ -362,7 +151,6 @@ def rename_from_tags(*, dry_run: bool, force: bool = False) -> int:
             f"         -> {os.path.basename(new)}"
         )
 
-    # Ensure no non-planned file already occupies a target
     planned_olds = {os.path.abspath(old) for old, _, _ in planned}
     for old, new, _ in planned:
         abs_new = os.path.abspath(new)
@@ -379,7 +167,6 @@ def rename_from_tags(*, dry_run: bool, force: bool = False) -> int:
         print("Re-run with --rename (no --dry-run) to rename.")
         return 0
 
-    # Two-phase rename avoids collisions when swapping names
     temps = []
     try:
         for i, (old, new, _) in enumerate(planned):
@@ -400,226 +187,6 @@ def rename_from_tags(*, dry_run: bool, force: bool = False) -> int:
 
     print(f"\nDone. Renamed {len(planned)} file(s).")
     return 0
-
-
-def tag_year_fallback(tags: dict) -> int | None:
-    return parse_year(tags.get("originalyear")) or parse_year(tags.get("date"))
-
-
-def normalize_mb_text(text: str) -> str:
-    """Normalize punctuation that often breaks MusicBrainz search."""
-    for src, dst in (
-        ("\u2010", "-"),  # hyphen
-        ("\u2011", "-"),  # non-breaking hyphen
-        ("\u2012", "-"),
-        ("\u2013", "-"),  # en dash
-        ("\u2014", "-"),  # em dash
-        ("\u2212", "-"),  # minus
-        ("\u2018", "'"),
-        ("\u2019", "'"),
-        ("\u201c", '"'),
-        ("\u201d", '"'),
-        ("\u2026", "..."),
-    ):
-        text = text.replace(src, dst)
-    return text
-
-
-class MusicBrainzClient:
-    def __init__(self):
-        self._last_request = 0.0
-
-    def _throttle(self):
-        elapsed = time.monotonic() - self._last_request
-        if elapsed < MB_RATE_LIMIT_SECS:
-            time.sleep(MB_RATE_LIMIT_SECS - elapsed)
-
-    def _get_json(self, url: str, retries: int = 5) -> dict | None:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": MB_USER_AGENT, "Accept": "application/json"},
-        )
-        delay = 2.0
-        for attempt in range(retries):
-            self._throttle()
-            try:
-                with urllib.request.urlopen(req, timeout=45) as resp:
-                    self._last_request = time.monotonic()
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as e:
-                self._last_request = time.monotonic()
-                if e.code in (429, 503) and attempt < retries - 1:
-                    time.sleep(delay)
-                    delay = min(delay * 2, 30.0)
-                    continue
-                print(f"  [mb] HTTP {e.code}: {url}", file=sys.stderr)
-                return None
-            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
-                self._last_request = time.monotonic()
-                if attempt < retries - 1:
-                    time.sleep(delay)
-                    delay = min(delay * 2, 30.0)
-                    continue
-                print(f"  [mb] request failed: {e}", file=sys.stderr)
-                return None
-        return None
-
-    def earliest_year(self, artist: str, title: str) -> tuple[int | None, bool]:
-        """Return (year, ok). ok is False on transport/API failure (do not cache)."""
-        artist_q = normalize_mb_text(artist)
-        title_q = normalize_mb_text(title)
-        # Strip common remaster/remix suffixes for search
-        title_q = re.sub(
-            r"\s*\((?:remix|remaster|remastered|from .*?)\)\s*$",
-            "",
-            title_q,
-            flags=re.IGNORECASE,
-        ).strip()
-
-        query = f'recording:"{title_q}" AND artist:"{artist_q}"'
-        params = urllib.parse.urlencode(
-            {"query": query, "fmt": "json", "limit": "100"}
-        )
-        url = f"https://musicbrainz.org/ws/2/recording/?{params}"
-        data = self._get_json(url)
-        if data is None:
-            return None, False
-
-        years = []
-        for rec in data.get("recordings") or []:
-            if int(rec.get("score") or 0) < 90:
-                continue
-            y = parse_year(rec.get("first-release-date"))
-            if y is not None:
-                years.append(y)
-        return (min(years) if years else None), True
-
-
-def resolve_year(
-    artist: str,
-    title: str,
-    tags: dict,
-    cache: dict,
-    mb: MusicBrainzClient,
-    use_mb: bool,
-) -> tuple[int | None, str]:
-    """Return (year, source) where source is mb|tag|missing."""
-    key = cache_key(artist, title)
-    if key in cache:
-        cached = cache[key]
-        if cached is None:
-            # Previously looked up with no year — fall through to tags
-            pass
-        else:
-            y = parse_year(cached)
-            if y is not None:
-                return y, "mb"
-
-    if use_mb and key not in cache:
-        y, ok = mb.earliest_year(artist, title)
-        if ok:
-            cache[key] = y
-            if y is not None:
-                return y, "mb"
-        # On API failure, fall through to tags without caching
-
-    y = tag_year_fallback(tags)
-    if y is not None:
-        return y, "tag"
-    return None, "missing"
-
-
-def write_tags(
-    path: str,
-    *,
-    album: str,
-    album_artist: str,
-    artist: str,
-    title: str,
-    track_num: int,
-    track_total: int,
-    year: int | None,
-):
-    ext = os.path.splitext(path)[1].lower()
-    disc = "1/1"
-    track = f"{track_num}/{track_total}"
-    year_str = str(year) if year is not None else None
-
-    if ext == ".mp3":
-        try:
-            audio = EasyID3(path)
-        except ID3NoHeaderError:
-            audio = EasyID3()
-            audio.save(path)
-            audio = EasyID3(path)
-
-        audio["album"] = album
-        audio["albumartist"] = album_artist
-        audio["artist"] = artist
-        audio["title"] = title
-        audio["discnumber"] = disc
-        audio["tracknumber"] = track
-        if year_str:
-            audio["date"] = year_str
-        audio.save(path)
-
-        # Compilation flag + original year via raw ID3
-        id3 = ID3(path)
-        id3.add(TCMP(encoding=3, text="1"))
-        # Remove album/release MusicBrainz IDs so Plex won't rematch to other albums
-        clear_txxx = {
-            "musicbrainz album id",
-            "musicbrainz album artist id",
-            "musicbrainz release track id",
-            "musicbrainz album release country",
-            "musicbrainz album status",
-            "musicbrainz album type",
-            "musicbrainz releasetrackid",
-            "musicbrainz release group id",
-            "originalyear",
-            "originaldate",
-            "original date",
-        }
-        for frame in list(id3.getall("TXXX")):
-            if (frame.desc or "").lower() in clear_txxx:
-                id3.delall(frame.HashKey)
-        id3.delall("UFID")
-        if year_str:
-            id3.delall("TDOR")
-            id3.delall("TORY")
-            id3.add(TDOR(encoding=3, text=year_str))
-            id3.add(TORY(encoding=3, text=year_str))
-            id3.add(TXXX(encoding=3, desc="originalyear", text=year_str))
-        id3.save(path)
-
-    elif ext == ".flac":
-        audio = FLAC(path)
-        for key in list(audio.keys()):
-            kl = key.lower()
-            if kl.startswith("musicbrainz") and "artist" not in kl:
-                del audio[key]
-            elif kl in (
-                "musicbrainz_albumid",
-                "musicbrainz_albumartistid",
-                "musicbrainz_releasegroupid",
-                "musicbrainz_releasetrackid",
-                "musicbrainz_trackid",
-            ):
-                del audio[key]
-        audio["album"] = [album]
-        audio["albumartist"] = [album_artist]
-        audio["artist"] = [artist]
-        audio["title"] = [title]
-        audio["discnumber"] = [disc]
-        audio["tracknumber"] = [track]
-        audio["compilation"] = ["1"]
-        if year_str:
-            audio["date"] = [year_str]
-            audio["originalyear"] = [year_str]
-            audio["originaldate"] = [year_str]
-        audio.save()
-    else:
-        raise ValueError(f"unsupported extension: {ext}")
 
 
 def main():
@@ -650,7 +217,7 @@ def main():
     parser.add_argument(
         "--no-musicbrainz",
         action="store_true",
-        help="Skip MusicBrainz; use embedded years only",
+        help="Skip MusicBrainz; use embedded years / songs_meta only",
     )
     args = parser.parse_args()
 
@@ -666,6 +233,7 @@ def main():
         sys.exit(1)
 
     cache = load_cache()
+    meta = load_meta()
     mb = MusicBrainzClient()
     use_mb = not args.no_musicbrainz
     total = len(songs)
@@ -674,9 +242,9 @@ def main():
     print(f"Album artist: {args.album_artist}")
     print(f"Tracks: {total}")
     if use_mb:
-        print("Year source: MusicBrainz (cached) → originalyear/date tags")
+        print("Year source: songs_meta (verified/high) → MusicBrainz → tags")
     else:
-        print("Year source: embedded originalyear/date tags only")
+        print("Year source: songs_meta (verified/high) → embedded tags")
     if args.dry_run:
         print("Mode: dry-run (no writes)\n")
     else:
@@ -689,8 +257,10 @@ def main():
         artist, title = tags["artist"], tags["title"]
         key = cache_key(artist, title)
         had_cache = key in cache
-        year, source = resolve_year(artist, title, tags, cache, mb, use_mb)
+        year, source = resolve_year(artist, title, tags, cache, mb, use_mb, meta=meta)
+        # reload meta if resolve_year saved suggestions
         if use_mb and not had_cache and key in cache:
+            meta = load_meta()
             lookups_since_save += 1
             print(
                 f"  … MusicBrainz {i}/{total}: {artist} - {title} -> {year}",
@@ -720,7 +290,7 @@ def main():
     resolved.sort(key=sort_key)
 
     missing = [r for r in resolved if r["source"] == "missing"]
-    by_source = {"mb": 0, "tag": 0, "missing": 0}
+    by_source: dict[str, int] = {}
     for r in resolved:
         by_source[r["source"]] = by_source.get(r["source"], 0) + 1
 
@@ -728,10 +298,8 @@ def main():
         year_disp = str(r["year"]) if r["year"] is not None else "????"
         print(f"{i:4d}/{total}  {year_disp}  [{r['source']:7s}]  {r['artist']} - {r['title']}")
 
-    print(
-        f"\nYear sources: mb={by_source.get('mb', 0)} "
-        f"tag={by_source.get('tag', 0)} missing={by_source.get('missing', 0)}"
-    )
+    parts = " ".join(f"{k}={v}" for k, v in sorted(by_source.items()))
+    print(f"\nYear sources: {parts}")
     if missing:
         print(f"Missing year ({len(missing)}); sorted last:")
         for r in missing:
