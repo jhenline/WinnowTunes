@@ -4,6 +4,9 @@
   const searchEl = $("search");
   const confidenceEl = $("confidence");
   const sortEl = $("sort");
+  const browseEl = $("browse");
+  const libraryCrumb = $("library-crumb");
+  let libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
   const batchSizeEl = $("batch-size");
   const bodyEl = $("songs-body");
   const statsEl = $("stats");
@@ -19,9 +22,23 @@
   const playerBar = $("player-bar");
   const player = $("player");
   const nowPlaying = $("now-playing");
+  const queuePanel = $("queue-panel");
+  const queueList = $("queue-list");
+  const queueCount = $("queue-count");
   const scrubber = $("player-scrubber");
   const timeElapsed = $("player-time-elapsed");
   const timeDuration = $("player-time-duration");
+  const outputSelect = $("output-select");
+  const up2DevicesWrap = $("up2stream-devices-wrap");
+  const up2DevicesEl = $("up2stream-devices");
+  const up2Hint = $("up2stream-hint");
+  const receiverInput = $("receiver-input");
+  const receiverPower = $("btn-receiver-power");
+  const receiverHint = $("receiver-hint");
+  const sound2ch = $("btn-sound-2ch");
+  const sound7ch = $("btn-sound-7ch");
+  const SOUND_2CH = "2ch Stereo";
+  const SOUND_7CH = "7ch Stereo";
   const dialog = $("edit-dialog");
   const editForm = $("edit-form");
   const editArtist = $("edit-artist");
@@ -34,15 +51,35 @@
   let songs = [];
   let lastSongPayload = null;
   let editingId = null;
+  const QUEUE_STORAGE_KEY = "coda-queue";
+  let queue = [];
+  let queueIndex = -1;
+  let queueAdvancing = false;
+  let suppressQueueAdvance = false;
+  let queueActivated = false;
+  let playbackEpoch = 0;
   let playingId = null;
+  let currentStation = null;
   let isPaused = false;
   let scrubbing = false;
   let debounceTimer = null;
+  let hostSaveTimer = null;
+  let remotePollTimer = null;
+  let ignoreRemoteStopUntil = 0;
+  let remotePlayStartedAt = 0;
+  let remoteDurationSecs = 0;
+  let volumeDraggingId = null;
+  let volumeSaveTimers = {};
+  let playerGroupHostId = "";
+  let editingDeviceId = null;
+  const REMOTE_FETCH_WAIT_MS = 6000;
+  const OUTPUT_STORAGE_KEY = "coda.output";
 
   const COLUMN_DEFS = [
     { id: "track", label: "#" },
     { id: "artist", label: "Artist" },
     { id: "title", label: "Title" },
+    { id: "album", label: "Album" },
     { id: "year", label: "Year" },
     { id: "genre", label: "Genre" },
     { id: "duration", label: "Duration" },
@@ -55,15 +92,18 @@
     track: true,
     artist: true,
     title: true,
+    album: false,
     year: true,
     genre: true,
     duration: true,
     format: true,
-    confidence: true,
+    confidence: false,
     source: false,
     actions: true,
   };
   const COLUMNS_STORAGE_KEY = "coda.columns";
+  const FIX_TAGS_KEY = "coda.fixTags";
+  let fixTags = localStorage.getItem(FIX_TAGS_KEY) === "1";
 
   function loadColumnPrefs() {
     try {
@@ -77,6 +117,10 @@
   }
 
   let columnPrefs = loadColumnPrefs();
+  if (!fixTags) {
+    columnPrefs.confidence = false;
+    columnPrefs.source = false;
+  }
 
   function saveColumnPrefs() {
     localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(columnPrefs));
@@ -220,14 +264,117 @@
   }
 
   function resetScrubber() {
+    scrubber.disabled = false;
     scrubber.max = "0";
     scrubber.value = "0";
     timeElapsed.textContent = "0:00";
     timeDuration.textContent = "0:00";
   }
 
-  function updateScrubberFromPlayer() {
+  function outputIsRemote() {
+    return outputSelect.value === "up2stream";
+  }
+
+  function playbackPaused() {
+    return outputIsRemote() ? isPaused : isPaused || player.paused;
+  }
+
+  function stopRemotePoll() {
+    if (remotePollTimer) {
+      clearInterval(remotePollTimer);
+      remotePollTimer = null;
+    }
+  }
+
+  function syncOutputUi() {
+    const remote = outputIsRemote();
+    up2DevicesWrap.hidden = !remote;
+    up2Hint.hidden = !remote;
+  }
+
+  function selectedDeviceNames() {
+    return playerDevices.filter((d) => d.selected).map((d) => d.name);
+  }
+
+  function renderDevices() {
+    if (!playerDevices.length) {
+      up2DevicesEl.innerHTML = `<p class="device-host">No speakers yet. Add a name and IP below.</p>`;
+      return;
+    }
+    up2DevicesEl.innerHTML = playerDevices
+      .map((d) => {
+        if (editingDeviceId === d.id) {
+          return `
+            <div class="device-row" data-device-id="${d.id}">
+              <form class="device-edit" data-action="save-device">
+                <input name="name" value="${escapeHtml(d.name)}" required maxlength="40" />
+                <input name="host" value="${escapeHtml(d.host)}" required />
+                <button type="submit" class="btn tiny">Save</button>
+                <button type="button" class="btn tiny ghost" data-action="cancel-edit">Cancel</button>
+              </form>
+            </div>`;
+        }
+        const checked = d.selected ? " checked" : "";
+        const vol = Number.isFinite(Number(d.volume)) ? Math.round(Number(d.volume)) : 50;
+        const muteLabel = d.mute ? "Unmute" : "Mute";
+        const err = d.reachable === false ? ` · ${escapeHtml(d.error || "unreachable")}` : "";
+        return `
+          <div class="device-row" data-device-id="${d.id}">
+            <label class="device-main">
+              <input type="checkbox" data-action="select-device"${checked} />
+              <span class="device-meta">
+                <strong>${escapeHtml(d.name)}</strong>
+                <span class="device-host">${escapeHtml(d.host)}${err}</span>
+              </span>
+            </label>
+            <div class="device-controls">
+              <button type="button" class="btn tiny" data-action="mute-device">${muteLabel}</button>
+              <input type="range" class="volume-slider" data-action="volume-device" min="0" max="100" value="${vol}" step="1" aria-label="Volume for ${escapeHtml(d.name)}" />
+              <span class="device-vol">${vol}</span>
+              <button type="button" class="btn tiny ghost" data-action="edit-device">Edit</button>
+              <button type="button" class="btn tiny ghost" data-action="remove-device">Remove</button>
+            </div>
+          </div>`;
+      })
+      .join("");
+  }
+
+  function applyDeviceUpdates(devices) {
+    if (!Array.isArray(devices)) return;
+    const incoming = Object.fromEntries(devices.map((d) => [d.id, d]));
+    playerDevices = playerDevices.map((prev) => {
+      const d = incoming[prev.id];
+      if (!d) return prev;
+      const next = { ...prev, ...d, selected: prev.selected };
+      if (volumeDraggingId === prev.id) {
+        next.volume = prev.volume;
+        next.mute = prev.mute;
+      }
+      return next;
+    });
+    if (editingDeviceId) return;
+    renderDevices();
+  }
+
+  function applyRemoteSnapshot(data, song) {
     if (scrubbing) return;
+    const duration =
+      (data && data.duration_secs) ||
+      remoteDurationSecs ||
+      (song && song.duration_secs) ||
+      0;
+    if (Number.isFinite(duration) && duration > 0) {
+      remoteDurationSecs = duration;
+      scrubber.max = String(duration);
+      timeDuration.textContent = formatTime(duration);
+    }
+    const pos = (data && data.position_secs) || 0;
+    scrubber.value = String(pos);
+    timeElapsed.textContent = formatTime(pos);
+  }
+
+  function updateScrubberFromPlayer() {
+    if (currentStation || outputIsRemote() || scrubbing) return;
     const duration = player.duration;
     if (Number.isFinite(duration) && duration > 0) {
       scrubber.max = String(duration);
@@ -237,24 +384,348 @@
     timeElapsed.textContent = formatTime(player.currentTime || 0);
   }
 
-  function stopPlayback() {
+  function stopBrowserAudio() {
     player.pause();
     player.removeAttribute("src");
     player.load();
+  }
+
+  async function stopPlayback({ notifyDevice = true, ungroup = false } = {}) {
+    playbackEpoch += 1;
+    currentStation = null;
+    suppressQueueAdvance = true;
+    stopRemotePoll();
+    stopBrowserAudio();
+    if (notifyDevice || ungroup) {
+      try {
+        await api("/api/player/stop", {
+          method: "POST",
+          body: JSON.stringify({ ungroup }),
+        });
+      } catch {
+        /* device may already be idle */
+      }
+    }
     playingId = null;
     isPaused = false;
     scrubbing = false;
-    playerBar.hidden = true;
-    nowPlaying.textContent = "";
+    remoteDurationSecs = 0;
+    remotePlayStartedAt = 0;
+    nowPlaying.textContent = queue.length ? `${queue.length} queued` : "";
     $("btn-pause").textContent = "Pause";
     resetScrubber();
+    renderQueue();
+    playerBar.hidden = queue.length === 0;
     renderRows();
+    renderRadio();
+    suppressQueueAdvance = false;
+  }
+
+  function showNowPlaying(song) {
+    nowPlaying.textContent = `${song.artist} — ${song.title}`;
+    playerBar.hidden = false;
+    playingId = song.id;
+    isPaused = false;
+    scrubbing = false;
+    resetScrubber();
+    if (song.duration_secs) {
+      remoteDurationSecs = song.duration_secs;
+      scrubber.max = String(song.duration_secs);
+      timeDuration.textContent = formatTime(song.duration_secs);
+    }
+    syncPauseButton();
+    renderRows();
+    renderQueue();
+  }
+
+  function queueItem(song) {
+    return { id: song.id, artist: song.artist || "", title: song.title || "" };
+  }
+
+  function songFromQueueItem(item) {
+    return (
+      songById(item.id) || {
+        id: item.id,
+        artist: item.artist,
+        title: item.title,
+        duration_secs: null,
+      }
+    );
+  }
+
+  function loadQueue() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUEUE_STORAGE_KEY) || "null");
+      const items = raw && Array.isArray(raw.items) ? raw.items : [];
+      queue = items.filter((item) => item && item.id);
+      const index = Number(raw && raw.index);
+      queueIndex = Number.isInteger(index) && index >= 0 && index < queue.length ? index : queue.length ? 0 : -1;
+    } catch {
+      queue = [];
+      queueIndex = -1;
+    }
+  }
+
+  function saveQueue() {
+    try {
+      localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ items: queue, index: queueIndex }));
+    } catch {
+      /* storage full; the queue still works for this page view */
+    }
+  }
+
+  function renderQueue() {
+    if (!queue.length) {
+      queuePanel.hidden = true;
+      queueList.replaceChildren();
+      queueCount.textContent = "Queue";
+      return;
+    }
+    queuePanel.hidden = false;
+    queueCount.textContent = `${queue.length} in queue`;
+    queueList.innerHTML = queue
+      .map((item, i) => {
+        const current = i === queueIndex ? " is-current" : "";
+        return `
+          <li class="queue-item${current}" data-queue-index="${i}">
+            <button type="button" class="queue-play" data-action="play-queue">${escapeHtml(item.artist)} — ${escapeHtml(item.title)}</button>
+            <button type="button" class="btn tiny" data-action="remove-queue" title="Remove from queue">×</button>
+          </li>`;
+      })
+      .join("");
+  }
+
+  function enqueue(song) {
+    queue.push(queueItem(song));
+    if (queueIndex < 0) queueIndex = 0;
+    saveQueue();
+    renderQueue();
+    if (!playingId) nowPlaying.textContent = `${queue.length} queued`;
+    playerBar.hidden = false;
+  }
+
+  function placeInQueue(song) {
+    if (!queue.length) {
+      queue = [queueItem(song)];
+      queueIndex = 0;
+      return;
+    }
+    const from = queueIndex >= 0 ? queueIndex : 0;
+    let spot = queue.findIndex((item, i) => item.id === song.id && i >= from);
+    if (spot < 0) spot = queue.findIndex((item) => item.id === song.id);
+    if (spot >= 0) {
+      queueIndex = spot;
+      return;
+    }
+    const at = queueIndex >= 0 && queueIndex <= queue.length ? queueIndex : 0;
+    queue.splice(at, 0, queueItem(song));
+    queueIndex = at;
+  }
+
+  async function playSong(song) {
+    const epoch = playbackEpoch;
+    currentStation = null;
+    renderRadio();
+    suppressQueueAdvance = true;
+    queueActivated = true;
+    try {
+      if (outputIsRemote()) {
+        await playOnDevice(song);
+      } else {
+        stopRemotePoll();
+        player.src = `/api/media/${song.id}`;
+        showNowPlaying(song);
+        await player.play();
+      }
+    } finally {
+      if (epoch === playbackEpoch) suppressQueueAdvance = false;
+    }
+  }
+
+  async function beginSong(song) {
+    placeInQueue(song);
+    saveQueue();
+    renderQueue();
+    await playSong(song);
+  }
+
+  async function advanceQueue() {
+    if (queueAdvancing || suppressQueueAdvance) return;
+    const startHere = !playingId && !queueActivated && queueIndex >= 0 && queueIndex < queue.length;
+    if (!startHere && (queueIndex < 0 || queueIndex + 1 >= queue.length)) {
+      if (playingId) {
+        await stopPlayback();
+        setStatus("Playback finished");
+      } else {
+        setStatus("End of queue");
+      }
+      return;
+    }
+    if (!startHere) queueIndex += 1;
+    saveQueue();
+    queueAdvancing = true;
+    try {
+      await playSong(songFromQueueItem(queue[queueIndex]));
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      queueAdvancing = false;
+    }
+  }
+
+  async function playListed(shuffle) {
+    if (!songs.length) {
+      setStatus("No songs to play");
+      return;
+    }
+    const items = songs.map(queueItem);
+    if (shuffle) {
+      for (let i = items.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const swap = items[i];
+        items[i] = items[j];
+        items[j] = swap;
+      }
+    }
+    queue = items;
+    queueIndex = 0;
+    saveQueue();
+    renderQueue();
+    await playSong(songFromQueueItem(queue[0]));
+  }
+
+  async function removeQueued(index) {
+    if (index < 0 || index >= queue.length) return;
+    const wasCurrent = index === queueIndex;
+    const wasPlaying = wasCurrent && Boolean(playingId);
+    queue.splice(index, 1);
+    if (!queue.length) {
+      queueIndex = -1;
+      saveQueue();
+      if (wasPlaying) await stopPlayback();
+      else {
+        renderQueue();
+        playerBar.hidden = true;
+        nowPlaying.textContent = "";
+      }
+      return;
+    }
+    if (index < queueIndex) queueIndex -= 1;
+    else if (wasCurrent && queueIndex >= queue.length) queueIndex = queue.length - 1;
+    saveQueue();
+    if (wasPlaying) {
+      await playSong(songFromQueueItem(queue[queueIndex]));
+      return;
+    }
+    renderQueue();
+  }
+
+  async function playOnDevice(song) {
+    stopRemotePoll();
+    stopBrowserAudio();
+    if (!selectedDeviceNames().length) {
+      throw new Error("Select at least one UP2STREAM device");
+    }
+    if (selectedDeviceNames().length > 1) {
+      up2Hint.classList.remove("is-error");
+      up2Hint.textContent = "Joining speakers…";
+    }
+    await api("/api/player/play", {
+      method: "POST",
+      body: JSON.stringify({
+        song_id: song.id,
+        media_base_url: window.location.origin,
+      }),
+    });
+    ignoreRemoteStopUntil = Date.now() + 4000;
+    remotePlayStartedAt = Date.now();
+    up2Hint.classList.remove("is-error");
+    up2Hint.textContent = "Waiting for speaker to fetch the track…";
+    showNowPlaying(song);
+    startRemotePoll();
+  }
+
+  function stuckFetchMessage() {
+    const origin = window.location.origin;
+    const host = playerDevices.find((d) => d.id === playerGroupHostId);
+    const name = host ? host.name : "the UP2STREAM";
+    return (
+      `UP2STREAM accepted Play but cannot fetch ${origin}. ` +
+      `Allow ${name} to reach this host on port 8765.`
+    );
+  }
+
+  async function pollRemotePlayback() {
+    if (!outputIsRemote() || !playingId) return;
+    try {
+      const data = await api("/api/player/playback");
+      if (data.reachable === false) {
+        up2Hint.classList.add("is-error");
+        up2Hint.textContent = data.error || "Device not reachable";
+        return;
+      }
+      const song = songById(playingId);
+      applyRemoteSnapshot(data, song);
+      if (data.devices) applyDeviceUpdates(data.devices);
+      const status = data.status || "stop";
+      const fetched = Boolean(data.media_fetched);
+      const waited = Date.now() - remotePlayStartedAt >= REMOTE_FETCH_WAIT_MS;
+      const stuckLoad =
+        !fetched && waited && (status === "load" || status === "none" || status === "stop");
+
+      if (stuckLoad) {
+        up2Hint.classList.add("is-error");
+        up2Hint.textContent = stuckFetchMessage();
+        setStatus(stuckFetchMessage(), true);
+        isPaused = true;
+        syncPauseButton();
+        updateRowPlayButtons();
+        return;
+      }
+
+      up2Hint.classList.remove("is-error");
+      const names = selectedDeviceNames().join(", ") || "UP2STREAM";
+      const hostName = (data && data.group_host_name) || names;
+      if (data && data.grouped && data.group_ready === false && (data.group_missing || []).length) {
+        up2Hint.classList.add("is-error");
+        up2Hint.textContent = `${data.group_missing.join(", ")} did not join ${hostName}. Allow those speakers to reach each other.`;
+      } else {
+        up2Hint.textContent = fetched
+          ? data && data.grouped
+            ? `Synced to ${hostName}`
+            : `Playing on ${names}`
+          : "Waiting for speaker to fetch the track…";
+      }
+
+      if (status === "pause") {
+        isPaused = true;
+        syncPauseButton();
+        updateRowPlayButtons();
+      } else if (status === "play" || status === "load") {
+        isPaused = false;
+        syncPauseButton();
+        updateRowPlayButtons();
+      } else if (status === "stop" && fetched && Date.now() > ignoreRemoteStopUntil) {
+        if (suppressQueueAdvance || queueAdvancing) return;
+        stopRemotePoll();
+        await advanceQueue();
+      }
+    } catch (err) {
+      up2Hint.classList.add("is-error");
+      up2Hint.textContent = err.message;
+    }
+  }
+
+  function startRemotePoll() {
+    stopRemotePoll();
+    remotePollTimer = setInterval(pollRemotePlayback, 1000);
+    pollRemotePlayback();
   }
 
   function syncPauseButton() {
     const btn = $("btn-pause");
     if (!btn) return;
-    btn.textContent = isPaused || player.paused ? "Resume" : "Pause";
+    btn.textContent = playbackPaused() ? "Resume" : "Pause";
   }
 
   function updateRowPlayButtons() {
@@ -262,8 +733,8 @@
       const btn = row.querySelector('[data-action="play"], [data-action="pause"]');
       if (!btn) return;
       if (row.dataset.id === playingId) {
-        btn.textContent = isPaused || player.paused ? "Play" : "Pause";
-        btn.dataset.action = isPaused || player.paused ? "play" : "pause";
+        btn.textContent = playbackPaused() ? "Play" : "Pause";
+        btn.dataset.action = playbackPaused() ? "play" : "pause";
       } else {
         btn.textContent = "Play";
         btn.dataset.action = "play";
@@ -298,8 +769,11 @@
   function renderStats(payload) {
     const counts = payload.counts || {};
     const items = [
-      ["Shown", payload.total],
+      ["Artists", payload.artists ?? 0],
+      ["Albums", payload.albums ?? 0],
+      ["Tracks", payload.tracks ?? 0],
       ["Verified", payload.verified || 0],
+      ["High", counts.high || 0],
       ["Medium", counts.medium || 0],
       ["Low", counts.low || 0],
       ["Missing", counts.missing || 0],
@@ -310,6 +784,15 @@
           `<div class="stat"><strong>${value}</strong><span>${label}</span></div>`
       )
       .join("");
+  }
+
+  async function loadLibraryStats() {
+    statsEl.innerHTML = `<p class="dialog-song">Loading…</p>`;
+    try {
+      renderStats(await api("/api/library/stats"));
+    } catch (err) {
+      statsEl.innerHTML = `<p class="dialog-song">${escapeHtml(err.message)}</p>`;
+    }
   }
 
   function escapeHtml(s) {
@@ -343,10 +826,12 @@
             <td data-col="track">${s.track_num ?? "—"}</td>
             <td data-col="artist">${escapeHtml(s.artist)}</td>
             <td data-col="title">${escapeHtml(s.title)}</td>
-            <td data-col="year">
-              <input class="year-input" type="number" min="1900" max="2100"
-                value="${year}" data-action="year" aria-label="Year for ${escapeHtml(s.title)}" />
-            </td>
+            <td data-col="album">${escapeHtml(s.album || "—")}</td>
+            <td data-col="year">${
+              fixTags
+                ? `<input class="year-input" type="number" min="1900" max="2100" value="${year}" data-action="year" aria-label="Year for ${escapeHtml(s.title)}" />`
+                : escapeHtml(year === "" || year == null ? "—" : String(year))
+            }</td>
             <td data-col="genre">${escapeHtml(genre)}</td>
             <td data-col="duration">${duration}</td>
             <td data-col="format">${escapeHtml(formatDisplay(s))}</td>
@@ -355,9 +840,14 @@
             <td data-col="actions">
               <div class="row-actions">
                 <button type="button" class="btn tiny" data-action="${s.id === playingId && !isPaused ? "pause" : "play"}">${s.id === playingId && !isPaused ? "Pause" : "Play"}</button>
-                <button type="button" class="btn tiny" data-action="verify" title="Accept the current year as correct. Marks the song verified so auto-lookup will not overwrite it."${s.verified ? " disabled" : ""}>Verify</button>
+                <button type="button" class="btn tiny" data-action="queue">Queue</button>
+                ${
+                  fixTags
+                    ? `<button type="button" class="btn tiny" data-action="verify" title="Accept the current year as correct. Marks the song verified so auto-lookup will not overwrite it."${s.verified ? " disabled" : ""}>Verify</button>
                 <button type="button" class="btn tiny" data-action="edit">Edit</button>
-                <button type="button" class="btn tiny" data-action="lookup" title="Query MusicBrainz + OpenAI. When both agree on the year, tags/filename (and corrected names) are applied automatically and marked verified.">Lookup</button>
+                <button type="button" class="btn tiny" data-action="lookup" title="Query MusicBrainz + OpenAI. When both agree on the year, tags/filename (and corrected names) are applied automatically and marked verified.">Lookup</button>`
+                    : ""
+                }
               </div>
             </td>
           </tr>`;
@@ -366,21 +856,134 @@
     applyColumnVisibility();
   }
 
-  async function loadSongs() {
-    const params = new URLSearchParams();
-    const q = searchEl.value.trim();
-    if (q) params.set("q", q);
-    const conf = confidenceEl.value;
-    if (conf) params.set("confidence", conf);
-    params.set("sort", sortEl.value);
-    params.set("order", "asc");
+  function renderCrumb() {
+    const parts = [`<button type="button" class="browse-link" data-browse="root">Artists</button>`];
+    if (libraryView.artistId) {
+      parts.push(
+        `<button type="button" class="browse-link" data-browse="artist" data-id="${libraryView.artistId}" data-name="${escapeHtml(libraryView.artistName)}">${escapeHtml(libraryView.artistName)}</button>`
+      );
+    }
+    if (libraryView.albumId) parts.push(`<span>${escapeHtml(libraryView.albumName)}</span>`);
+    libraryCrumb.innerHTML = parts.join(" / ");
+  }
 
+  function renderArtists(rows) {
+    const cols = Math.max(visibleColumnCount(), 1);
+    if (!rows.length) {
+      bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">No artists yet. Put albums in music/Artist/Album/ and run Rescan.</td></tr>`;
+      return;
+    }
+    bodyEl.innerHTML = rows
+      .map(
+        (artist) => `
+          <tr>
+            <td colspan="${cols}">
+              <button type="button" class="browse-link" data-browse="artist" data-id="${artist.id}" data-name="${escapeHtml(artist.name)}">${escapeHtml(artist.name)}</button>
+              <span class="browse-count">${artist.album_count} albums · ${artist.track_count} tracks</span>
+            </td>
+          </tr>`
+      )
+      .join("");
+  }
+
+  function renderAlbums(rows) {
+    const cols = Math.max(visibleColumnCount(), 1);
+    if (!rows.length) {
+      bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">No albums for this artist. Choose Tracks to see loose songs.</td></tr>`;
+      return;
+    }
+    bodyEl.innerHTML = rows
+      .map(
+        (album) => `
+          <tr>
+            <td colspan="${cols}">
+              <button type="button" class="browse-link" data-browse="album" data-id="${album.id}" data-name="${escapeHtml(album.title)}" data-artist-id="${album.artist_id || ""}" data-artist-name="${escapeHtml(album.artist || "")}">${escapeHtml(album.title)}</button>
+              <span class="browse-count">${escapeHtml(album.artist || "")} · ${album.track_count} tracks</span>
+            </td>
+          </tr>`
+      )
+      .join("");
+  }
+
+  function openBrowse(kind, dataset) {
+    if (kind === "root") {
+      libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
+      browseEl.value = "artist";
+    } else if (kind === "artist") {
+      libraryView.artistId = dataset.id || "";
+      libraryView.artistName = dataset.name || "";
+      libraryView.albumId = "";
+      libraryView.albumName = "";
+      browseEl.value = "album";
+    } else if (kind === "album") {
+      libraryView.albumId = dataset.id || "";
+      libraryView.albumName = dataset.name || "";
+      if (dataset.artistId) {
+        libraryView.artistId = dataset.artistId;
+        libraryView.artistName = dataset.artistName || libraryView.artistName;
+      }
+      browseEl.value = "tracks";
+    }
+    return loadSongs();
+  }
+
+  async function loadSongs() {
+    const q = searchEl.value.trim();
+    const browse = browseEl.value;
+    renderCrumb();
     setStatus("Loading…");
     try {
+      if (q) {
+        const params = new URLSearchParams({ q, sort: sortEl.value, order: "asc" });
+        if (confidenceEl.value) params.set("confidence", confidenceEl.value);
+        const data = await api(`/api/songs?${params.toString()}`);
+        songs = data.songs || [];
+        lastSongPayload = data;
+        renderRows();
+        updateBatchTooltip();
+        const more = data.truncated ? `, showing ${songs.length}` : "";
+        setStatus(`${data.total} song${data.total === 1 ? "" : "s"}${more}`);
+        return;
+      }
+      if (browse === "artist") {
+        songs = [];
+        const data = await api("/api/library/artists");
+        renderArtists(data.artists || []);
+        updateBatchTooltip();
+        setStatus(`${data.total} artist${data.total === 1 ? "" : "s"} · ${data.library_total} tracks`);
+        return;
+      }
+      if (browse === "album") {
+        songs = [];
+        if (!libraryView.artistId) {
+          const cols = Math.max(visibleColumnCount(), 1);
+          bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">Choose an artist first.</td></tr>`;
+          updateBatchTooltip();
+          setStatus("Choose an artist");
+          return;
+        }
+        const params = new URLSearchParams();
+        params.set("artist_id", libraryView.artistId);
+        const data = await api(`/api/library/albums?${params.toString()}`);
+        renderAlbums(data.albums || []);
+        updateBatchTooltip();
+        setStatus(`${data.total} album${data.total === 1 ? "" : "s"}`);
+        return;
+      }
+      if (!libraryView.albumId && !libraryView.artistId) {
+        songs = [];
+        renderRows();
+        updateBatchTooltip();
+        setStatus("Choose an artist or album");
+        return;
+      }
+      const params = new URLSearchParams({ sort: sortEl.value, order: "asc" });
+      if (libraryView.albumId) params.set("album_id", libraryView.albumId);
+      else params.set("artist_id", libraryView.artistId);
+      if (confidenceEl.value) params.set("confidence", confidenceEl.value);
       const data = await api(`/api/songs?${params.toString()}`);
       songs = data.songs || [];
       lastSongPayload = data;
-      renderStats(data);
       renderRows();
       updateBatchTooltip();
       setStatus(`${data.total} song${data.total === 1 ? "" : "s"}`);
@@ -448,7 +1051,32 @@
     dialog.showModal();
   }
 
+  libraryCrumb.addEventListener("click", (e) => {
+    const browseBtn = e.target.closest("[data-browse]");
+    if (!browseBtn) return;
+    openBrowse(browseBtn.dataset.browse, browseBtn.dataset).catch((err) => setStatus(err.message, true));
+  });
+
+  browseEl.addEventListener("change", () => {
+    if (browseEl.value === "artist") {
+      libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
+    } else if (browseEl.value === "album") {
+      libraryView.albumId = "";
+      libraryView.albumName = "";
+    }
+    loadSongs();
+  });
+
   bodyEl.addEventListener("click", async (e) => {
+    const browseBtn = e.target.closest("[data-browse]");
+    if (browseBtn) {
+      try {
+        await openBrowse(browseBtn.dataset.browse, browseBtn.dataset);
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+      return;
+    }
     const btn = e.target.closest("[data-action]");
     if (!btn) return;
     const row = btn.closest("tr[data-id]");
@@ -460,6 +1088,19 @@
 
     try {
       if (action === "play") {
+        if (outputIsRemote()) {
+          if (playingId === id && isPaused) {
+            await api("/api/player/resume", { method: "POST", body: "{}" });
+            isPaused = false;
+            ignoreRemoteStopUntil = Date.now() + 2000;
+            syncPauseButton();
+            updateRowPlayButtons();
+            startRemotePoll();
+            return;
+          }
+          await beginSong(song);
+          return;
+        }
         if (playingId === id && (isPaused || player.paused) && player.src) {
           isPaused = false;
           syncPauseButton();
@@ -468,25 +1109,23 @@
           row.classList.add("is-playing");
           return;
         }
-        player.src = `/api/media/${id}`;
-        nowPlaying.textContent = `${song.artist} — ${song.title}`;
-        playerBar.hidden = false;
-        playingId = id;
-        isPaused = false;
-        scrubbing = false;
-        resetScrubber();
-        syncPauseButton();
-        renderRows();
-        await player.play();
+        await beginSong(song);
+      } else if (action === "queue") {
+        enqueue(song);
+        setStatus(`Queued: ${song.artist} — ${song.title}`);
       } else if (action === "pause") {
-        player.pause();
+        if (outputIsRemote()) {
+          await api("/api/player/pause", { method: "POST", body: "{}" });
+        } else {
+          player.pause();
+        }
         isPaused = true;
         syncPauseButton();
         updateRowPlayButtons();
       } else if (action === "verify") {
         btn.disabled = true;
         const yearInput = row.querySelector(".year-input");
-        const yearVal = yearInput.value ? Number(yearInput.value) : song.year;
+        const yearVal = yearInput && yearInput.value ? Number(yearInput.value) : song.year;
         if (yearVal && yearVal !== song.year) {
           await patchSong(id, { year: yearVal, verified: true });
         } else {
@@ -834,36 +1473,116 @@
   });
 
   $("btn-pause").addEventListener("click", async () => {
-    if (!playingId) return;
-    if (player.paused) {
-      isPaused = false;
-      syncPauseButton();
-      updateRowPlayButtons();
+    if (currentStation) {
       try {
-        await player.play();
+        if (playbackPaused()) {
+          if (outputIsRemote()) {
+            await api("/api/player/resume", { method: "POST", body: "{}" });
+          } else {
+            await player.play();
+          }
+          isPaused = false;
+        } else {
+          if (outputIsRemote()) {
+            await api("/api/player/pause", { method: "POST", body: "{}" });
+          } else {
+            player.pause();
+          }
+          isPaused = true;
+        }
+        syncPauseButton();
       } catch (err) {
         setStatus(err.message, true);
       }
-    } else {
-      player.pause();
-      isPaused = true;
+      return;
+    }
+    if (!playingId) return;
+    try {
+      if (playbackPaused()) {
+        if (outputIsRemote()) {
+          await api("/api/player/resume", { method: "POST", body: "{}" });
+          ignoreRemoteStopUntil = Date.now() + 2000;
+          startRemotePoll();
+        } else {
+          await player.play();
+        }
+        isPaused = false;
+      } else {
+        if (outputIsRemote()) {
+          await api("/api/player/pause", { method: "POST", body: "{}" });
+        } else {
+          player.pause();
+        }
+        isPaused = true;
+      }
       syncPauseButton();
       updateRowPlayButtons();
+    } catch (err) {
+      setStatus(err.message, true);
     }
   });
 
-  $("btn-stop").addEventListener("click", () => {
-    stopPlayback();
+  $("btn-next").addEventListener("click", () => {
+    if (currentStation) {
+      setStatus("This station is live");
+      return;
+    }
+    advanceQueue().catch((err) => setStatus(err.message, true));
+  });
+
+  $("btn-stop").addEventListener("click", async () => {
+    await stopPlayback();
     setStatus("Playback stopped");
   });
 
+  $("btn-play-all").addEventListener("click", () => {
+    playListed(false).catch((err) => setStatus(err.message, true));
+  });
+
+  $("btn-shuffle-all").addEventListener("click", () => {
+    playListed(true).catch((err) => setStatus(err.message, true));
+  });
+
+  $("btn-queue-clear").addEventListener("click", async () => {
+    queue = [];
+    queueIndex = -1;
+    queueActivated = false;
+    saveQueue();
+    await stopPlayback();
+    setStatus("Queue cleared");
+  });
+
+  queueList.addEventListener("click", async (e) => {
+    const row = e.target.closest("[data-queue-index]");
+    if (!row) return;
+    const index = Number(row.dataset.queueIndex);
+    if (e.target.closest("[data-action='remove-queue']")) {
+      try {
+        await removeQueued(index);
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+      return;
+    }
+    if (!queue[index]) return;
+    queueIndex = index;
+    saveQueue();
+    try {
+      await playSong(songFromQueueItem(queue[index]));
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  });
+
   player.addEventListener("play", () => {
+    if (outputIsRemote()) return;
     isPaused = false;
     syncPauseButton();
     updateRowPlayButtons();
   });
 
   player.addEventListener("pause", () => {
+    if (outputIsRemote()) return;
     if (!playingId || !player.src) return;
     if (!player.ended) {
       isPaused = true;
@@ -877,11 +1596,9 @@
   player.addEventListener("timeupdate", updateScrubberFromPlayer);
 
   player.addEventListener("ended", () => {
-    isPaused = true;
-    syncPauseButton();
-    updateRowPlayButtons();
-    updateScrubberFromPlayer();
-    setStatus("Playback finished");
+    if (currentStation || outputIsRemote() || suppressQueueAdvance || queueAdvancing) return;
+    if (!player.ended) return;
+    advanceQueue();
   });
 
   scrubber.addEventListener("pointerdown", () => {
@@ -899,15 +1616,28 @@
   });
 
   scrubber.addEventListener("input", () => {
+    if (currentStation) return;
     const t = Number(scrubber.value);
     timeElapsed.textContent = formatTime(t);
-    if (Number.isFinite(t)) {
+    if (!outputIsRemote() && Number.isFinite(t)) {
       player.currentTime = t;
     }
   });
 
-  scrubber.addEventListener("change", () => {
+  scrubber.addEventListener("change", async () => {
     scrubbing = false;
+    const t = Number(scrubber.value);
+    if (outputIsRemote() && Number.isFinite(t)) {
+      try {
+        await api("/api/player/seek", {
+          method: "POST",
+          body: JSON.stringify({ seconds: t }),
+        });
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+      return;
+    }
     updateScrubberFromPlayer();
   });
 
@@ -916,7 +1646,513 @@
   sortEl.addEventListener("change", loadSongs);
   $("columns-panel").addEventListener("change", onColumnToggle);
 
+  outputSelect.addEventListener("change", async () => {
+    const leavingSpeakers = !outputIsRemote();
+    localStorage.setItem(OUTPUT_STORAGE_KEY, outputSelect.value);
+    await stopPlayback({ notifyDevice: true, ungroup: leavingSpeakers });
+    syncOutputUi();
+    if (outputIsRemote()) loadPlayerConfig();
+  });
+
+  async function persistSelection() {
+    const ids = playerDevices.filter((d) => d.selected).map((d) => d.id);
+    const data = await api("/api/player/selection", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    });
+    if (data.group_host_id) playerGroupHostId = data.group_host_id;
+  }
+
+  up2DevicesEl.addEventListener("pointerdown", (e) => {
+    const slider = e.target.closest("[data-action='volume-device']");
+    if (!slider) return;
+    const row = slider.closest("[data-device-id]");
+    volumeDraggingId = row && row.dataset.deviceId;
+  });
+  up2DevicesEl.addEventListener("pointerup", () => {
+    volumeDraggingId = null;
+  });
+  up2DevicesEl.addEventListener("pointercancel", () => {
+    volumeDraggingId = null;
+  });
+
+  up2DevicesEl.addEventListener("input", (e) => {
+    const slider = e.target.closest("[data-action='volume-device']");
+    if (!slider) return;
+    const row = slider.closest("[data-device-id]");
+    if (!row) return;
+    const id = row.dataset.deviceId;
+    const label = row.querySelector(".device-vol");
+    if (label) label.textContent = slider.value;
+    const device = playerDevices.find((d) => d.id === id);
+    if (device) device.volume = Number(slider.value);
+    clearTimeout(volumeSaveTimers[id]);
+    volumeSaveTimers[id] = setTimeout(() => {
+      api("/api/player/volume", {
+        method: "POST",
+        body: JSON.stringify({ device_id: id, volume: Number(slider.value) }),
+      }).catch((err) => setStatus(err.message, true));
+    }, 120);
+  });
+
+  up2DevicesEl.addEventListener("change", async (e) => {
+    const selectBox = e.target.closest("[data-action='select-device']");
+    if (selectBox) {
+      const row = selectBox.closest("[data-device-id]");
+      const device = playerDevices.find((d) => d.id === row.dataset.deviceId);
+      if (device) device.selected = selectBox.checked;
+      try {
+        await persistSelection();
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    }
+  });
+
+  up2DevicesEl.addEventListener("submit", async (e) => {
+    const form = e.target.closest("[data-action='save-device']");
+    if (!form) return;
+    e.preventDefault();
+    const row = form.closest("[data-device-id]");
+    const id = row && row.dataset.deviceId;
+    const name = form.querySelector('[name="name"]').value.trim();
+    const host = form.querySelector('[name="host"]').value.trim();
+    try {
+      await api(`/api/player/devices/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ name, host }),
+      });
+      editingDeviceId = null;
+      await loadPlayerConfig();
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  });
+
+  up2DevicesEl.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-action]");
+    if (!btn) return;
+    const row = btn.closest("[data-device-id]");
+    const id = row && row.dataset.deviceId;
+    const action = btn.dataset.action;
+    const device = playerDevices.find((d) => d.id === id);
+    try {
+      if (action === "mute-device" && device) {
+        const data = await api("/api/player/mute", {
+          method: "POST",
+          body: JSON.stringify({ device_id: id, mute: !device.mute }),
+        });
+        device.mute = Boolean(data.mute);
+        renderDevices();
+      } else if (action === "edit-device") {
+        editingDeviceId = id;
+        renderDevices();
+      } else if (action === "cancel-edit") {
+        editingDeviceId = null;
+        renderDevices();
+      } else if (action === "remove-device") {
+        if (!confirm(`Remove ${device ? device.name : "this device"}?`)) return;
+        await api(`/api/player/devices/${id}`, { method: "DELETE" });
+        editingDeviceId = null;
+        await loadPlayerConfig();
+      }
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  });
+
+  async function loadPlayerConfig() {
+    try {
+      const data = await api("/api/player/devices");
+      playerDevices = data.devices || [];
+      playerGroupHostId = data.group_host_id || playerGroupHostId;
+      renderDevices();
+      if (outputIsRemote()) {
+        const selected = playerDevices.filter((d) => d.selected);
+        const unreachable = selected.filter((d) => d.reachable === false);
+        const missing = data.group_missing || [];
+        up2Hint.classList.toggle(
+          "is-error",
+          (selected.length > 0 && unreachable.length === selected.length) || Boolean(data.group_error)
+        );
+        if (!selected.length) {
+          up2Hint.textContent = playerDevices.length
+            ? "Check a speaker to send Play"
+            : "Add a UP2STREAM device";
+        } else if (unreachable.length === selected.length) {
+          up2Hint.textContent = unreachable[0].error || "Device not reachable";
+        } else if (selected.length > 1 && data.group_error) {
+          up2Hint.textContent = data.group_error;
+        } else if (selected.length > 1 && data.group_ready) {
+          up2Hint.textContent = `Synced to ${data.group_host_name}`;
+        } else if (selected.length > 1) {
+          up2Hint.textContent = `Sync host: ${data.group_host_name || "speaker"}. Speakers join on Play.`;
+        } else {
+          up2Hint.textContent = `Ready: ${selected.map((d) => d.name).join(", ")}`;
+        }
+      }
+    } catch (err) {
+      if (outputIsRemote()) {
+        up2Hint.classList.add("is-error");
+        up2Hint.textContent = err.message;
+      }
+    }
+  }
+
+  function renderSoundProgram(data) {
+    const on = (data.power || "").toLowerCase() === "on";
+    const program = (data.program || "").toLowerCase();
+    sound2ch.disabled = !on;
+    sound7ch.disabled = !on;
+    sound2ch.classList.toggle("is-active", on && program === SOUND_2CH.toLowerCase());
+    sound7ch.classList.toggle("is-active", on && program === SOUND_7CH.toLowerCase());
+  }
+
+  function renderReceiverPower(data) {
+    const on = (data.power || "").toLowerCase() === "on";
+    receiverPower.disabled = false;
+    receiverPower.dataset.power = on ? "on" : "off";
+    receiverPower.textContent = on ? "Turn off" : "Turn on";
+  }
+
+  function renderReceiver(data) {
+    const inputs = data.inputs || [];
+    const current = data.input || "";
+    receiverInput.replaceChildren();
+    if (!data.reachable || !inputs.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "Unavailable";
+      receiverInput.appendChild(option);
+      receiverInput.disabled = true;
+      receiverPower.disabled = true;
+      receiverPower.textContent = "Power";
+      renderSoundProgram({ power: "standby", program: "" });
+      receiverHint.hidden = false;
+      receiverHint.classList.add("is-error");
+      receiverHint.textContent = "Receiver not reachable";
+      return;
+    }
+    for (const item of inputs) {
+      const option = document.createElement("option");
+      option.value = item.id;
+      option.textContent = item.name || item.id;
+      receiverInput.appendChild(option);
+    }
+    if (current && ![...receiverInput.options].some((option) => option.value === current)) {
+      const option = document.createElement("option");
+      option.value = current;
+      option.textContent = current;
+      receiverInput.appendChild(option);
+    }
+    receiverInput.value = current;
+    receiverInput.disabled = false;
+    renderReceiverPower(data);
+    renderSoundProgram(data);
+    receiverHint.hidden = true;
+    receiverHint.textContent = "";
+    receiverHint.classList.remove("is-error");
+  }
+
+  async function loadReceiver() {
+    try {
+      const data = await api("/api/yamaha");
+      const target = (data.inputs || []).find((item) => (item.name || "").trim() === "4Stream");
+      const poweredOn = (data.power || "").toLowerCase() === "on";
+      if (poweredOn && target && data.input !== target.id) {
+        renderReceiver(await api("/api/yamaha/input", {
+          method: "POST",
+          body: JSON.stringify({ input: target.id }),
+        }));
+        return;
+      }
+      renderReceiver(data);
+      if (poweredOn && !target) {
+        receiverHint.hidden = false;
+        receiverHint.classList.add("is-error");
+        receiverHint.textContent = "4Stream input was not found";
+      }
+    } catch (err) {
+      receiverInput.disabled = true;
+      receiverPower.disabled = true;
+      renderSoundProgram({ power: "standby", program: "" });
+      receiverHint.hidden = false;
+      receiverHint.classList.add("is-error");
+      receiverHint.textContent = err.message;
+    }
+  }
+
+  const themeButton = $("btn-theme");
+
+  function applyThemeLabel() {
+    const dark = document.documentElement.dataset.theme === "dark";
+    themeButton.textContent = dark ? "Light" : "Dark";
+    themeButton.setAttribute("aria-pressed", dark ? "true" : "false");
+  }
+
+  applyThemeLabel();
+  themeButton.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    localStorage.setItem("coda-theme", next);
+    applyThemeLabel();
+  });
+
+  const optionsMenu = $("options-menu");
+
+  function closeOptionsMenu() {
+    optionsMenu.open = false;
+  }
+
+  ["btn-lookup-batch", "btn-fill-genres", "btn-rescan", "btn-match-csv", "btn-apply", "btn-apply-dry"].forEach((id) => {
+    $(id).addEventListener("click", closeOptionsMenu);
+  });
+
+  function applyFixTags(on) {
+    fixTags = on;
+    localStorage.setItem(FIX_TAGS_KEY, on ? "1" : "0");
+    columnPrefs.confidence = on;
+    columnPrefs.source = on;
+    saveColumnPrefs();
+    renderColumnsPanel();
+    const button = $("btn-fix-tags");
+    button.setAttribute("aria-pressed", on ? "true" : "false");
+    if (songs.length) renderRows();
+    else applyColumnVisibility();
+  }
+
+  applyFixTags(fixTags);
+  $("btn-fix-tags").addEventListener("click", () => {
+    applyFixTags(!fixTags);
+  });
+
+  $("btn-directions").addEventListener("click", () => {
+    closeOptionsMenu();
+    $("directions-dialog").showModal();
+  });
+
+  $("btn-library-stats").addEventListener("click", () => {
+    closeOptionsMenu();
+    $("stats-dialog").showModal();
+    loadLibraryStats();
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!optionsMenu.open || optionsMenu.contains(e.target)) return;
+    closeOptionsMenu();
+  });
+
+  receiverPower.addEventListener("click", async () => {
+    const turnOn = receiverPower.dataset.power !== "on";
+    receiverPower.disabled = true;
+    receiverHint.hidden = true;
+    try {
+      renderReceiver(await api("/api/yamaha/power", {
+        method: "POST",
+        body: JSON.stringify({ on: turnOn }),
+      }));
+    } catch (err) {
+      receiverHint.hidden = false;
+      receiverHint.classList.add("is-error");
+      receiverHint.textContent = err.message;
+      receiverPower.disabled = false;
+    }
+  });
+
+  async function selectSoundProgram(program, button) {
+    sound2ch.disabled = true;
+    sound7ch.disabled = true;
+    receiverHint.hidden = true;
+    try {
+      renderReceiver(await api("/api/yamaha/program", {
+        method: "POST",
+        body: JSON.stringify({ program }),
+      }));
+    } catch (err) {
+      receiverHint.hidden = false;
+      receiverHint.classList.add("is-error");
+      receiverHint.textContent = err.message;
+      button.disabled = false;
+      if (button !== sound2ch) sound2ch.disabled = false;
+      if (button !== sound7ch) sound7ch.disabled = false;
+    }
+  }
+
+  sound2ch.addEventListener("click", () => {
+    if (!sound2ch.classList.contains("is-active")) selectSoundProgram(SOUND_2CH, sound2ch);
+  });
+  sound7ch.addEventListener("click", () => {
+    if (!sound7ch.classList.contains("is-active")) selectSoundProgram(SOUND_7CH, sound7ch);
+  });
+
+  receiverInput.addEventListener("change", async () => {
+    const code = receiverInput.value;
+    if (!code) return;
+    receiverInput.disabled = true;
+    receiverHint.hidden = true;
+    try {
+      renderReceiver(await api("/api/yamaha/input", {
+        method: "POST",
+        body: JSON.stringify({ input: code }),
+      }));
+      closeOptionsMenu();
+    } catch (err) {
+      receiverHint.hidden = false;
+      receiverHint.classList.add("is-error");
+      receiverHint.textContent = err.message;
+      receiverInput.disabled = false;
+    }
+  });
+
+  const savedOutput = localStorage.getItem(OUTPUT_STORAGE_KEY);
+  outputSelect.value = savedOutput === "up2stream" ? "up2stream" : "browser";
+  syncOutputUi();
+  loadPlayerConfig();
+  loadReceiver();
+
   renderColumnsPanel();
   applyColumnVisibility();
+  const radioSearchForm = $("radio-search-form");
+  const radioSearchInput = $("radio-search");
+  const radioStatus = $("radio-status");
+  const radioResults = $("radio-results");
+  const radioFavorites = $("radio-favorites");
+  let radioHits = [];
+  let radioSaved = [];
+
+  function stationDetail(station) {
+    const bits = [station.country, station.codec, station.tags].filter(Boolean);
+    if (station.hls) bits.push("HLS");
+    return bits.join(" · ");
+  }
+
+  function stationRow(station, { saved = false } = {}) {
+    const playing = currentStation && currentStation.stream_url === station.stream_url;
+    const id = saved ? station.id : station.stationuuid || "";
+    return `
+      <div class="radio-row${playing ? " is-playing" : ""}" data-radio-id="${escapeHtml(id)}" data-radio-saved="${saved ? "1" : "0"}">
+        <div class="radio-meta">
+          <strong>${escapeHtml(station.name)}</strong>
+          <span>${escapeHtml(stationDetail(station))}</span>
+        </div>
+        <div class="radio-actions">
+          <button type="button" class="btn tiny" data-radio-action="play">Play</button>
+          ${saved
+            ? `<button type="button" class="btn tiny" data-radio-action="remove">Remove</button>`
+            : `<button type="button" class="btn tiny" data-radio-action="save">Save</button>`}
+        </div>
+      </div>`;
+  }
+
+  function renderRadio() {
+    radioFavorites.innerHTML = radioSaved.length
+      ? radioSaved.map((station) => stationRow(station, { saved: true })).join("")
+      : `<p class="device-host">No saved stations.</p>`;
+    radioResults.innerHTML = radioHits.map((station) => stationRow(station)).join("");
+  }
+
+  function stationFromRow(row) {
+    const id = row.dataset.radioId;
+    if (row.dataset.radioSaved === "1") {
+      return radioSaved.find((station) => station.id === id);
+    }
+    return radioHits.find((station) => (station.stationuuid || "") === id);
+  }
+
+  function showRadioStatus(message, isError = false) {
+    radioStatus.hidden = !message;
+    radioStatus.textContent = message || "";
+    radioStatus.classList.toggle("is-error", isError);
+  }
+
+  async function loadRadioFavorites() {
+    const data = await api("/api/radio/favorites");
+    radioSaved = data.stations || [];
+    renderRadio();
+  }
+
+  async function playStation(station) {
+    if (!station) return;
+    if (station.hls && outputIsRemote()) {
+      setStatus("This station uses HLS and cannot play on the speakers", true);
+      return;
+    }
+    await stopPlayback({ notifyDevice: outputIsRemote() });
+    const data = await api("/api/radio/play", {
+      method: "POST",
+      body: JSON.stringify({
+        name: station.name,
+        stream_url: station.stream_url,
+        stationuuid: station.stationuuid || null,
+        output: outputIsRemote() ? "up2stream" : "browser",
+        hls: Boolean(station.hls),
+      }),
+    });
+    currentStation = station;
+    playingId = null;
+    isPaused = false;
+    nowPlaying.textContent = station.name;
+    playerBar.hidden = false;
+    scrubber.disabled = true;
+    timeElapsed.textContent = "LIVE";
+    timeDuration.textContent = "";
+    syncPauseButton();
+    renderRadio();
+    if (!outputIsRemote()) {
+      player.src = data.stream_url;
+      await player.play();
+    }
+  }
+
+  radioSearchForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const q = radioSearchInput.value.trim();
+    if (!q) return;
+    showRadioStatus("Searching…");
+    try {
+      const data = await api(`/api/radio/search?q=${encodeURIComponent(q)}`);
+      radioHits = data.stations || [];
+      renderRadio();
+      showRadioStatus(radioHits.length ? "" : "No stations found");
+    } catch (err) {
+      showRadioStatus(err.message, true);
+    }
+  });
+
+  async function onRadioClick(e) {
+    const btn = e.target.closest("[data-radio-action]");
+    if (!btn) return;
+    const row = btn.closest("[data-radio-id]");
+    const station = row && stationFromRow(row);
+    if (!station) return;
+    try {
+      if (btn.dataset.radioAction === "play") {
+        await playStation(station);
+      } else if (btn.dataset.radioAction === "save") {
+        await api("/api/radio/favorites", {
+          method: "POST",
+          body: JSON.stringify(station),
+        });
+        await loadRadioFavorites();
+        setStatus(`Saved ${station.name}`);
+      } else if (btn.dataset.radioAction === "remove") {
+        await api(`/api/radio/favorites/${encodeURIComponent(station.id)}`, { method: "DELETE" });
+        await loadRadioFavorites();
+      }
+    } catch (err) {
+      setStatus(err.message, true);
+    }
+  }
+
+  radioResults.addEventListener("click", onRadioClick);
+  radioFavorites.addEventListener("click", onRadioClick);
+
+  loadQueue();
+  renderQueue();
+  if (queue.length) {
+    nowPlaying.textContent = `${queue.length} queued`;
+    playerBar.hidden = false;
+  }
+  loadRadioFavorites().catch((err) => showRadioStatus(err.message, true));
   loadSongs();
 })();

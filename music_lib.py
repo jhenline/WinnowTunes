@@ -58,15 +58,35 @@ for _key, _frame in (
 
 
 def get_songs() -> list[str]:
-    """Return sorted list of full paths to all .mp3 and .flac files."""
+    """Return sorted paths to every .mp3 and .flac file under music/, including album folders."""
     if not os.path.isdir(MUSIC_DIR):
         return []
     songs = []
-    for name in os.listdir(MUSIC_DIR):
-        path = os.path.join(MUSIC_DIR, name)
-        if os.path.isfile(path) and name.lower().endswith(EXTENSIONS):
-            songs.append(path)
+    for dirpath, dirnames, filenames in os.walk(MUSIC_DIR):
+        dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
+        for name in filenames:
+            if name.startswith("."):
+                continue
+            if name.lower().endswith(EXTENSIONS):
+                songs.append(os.path.join(dirpath, name))
     return sorted(songs)
+
+
+def is_nested_track(path: str) -> bool:
+    """True when the file lives in a folder under music/ rather than directly in music/."""
+    rel = os.path.relpath(os.path.abspath(path), MUSIC_DIR)
+    return os.sep in rel
+
+
+def folder_hints(path: str) -> tuple[str | None, str | None]:
+    """Artist and album implied by an Artist/Album/track layout. Singles have neither."""
+    rel = os.path.relpath(os.path.abspath(path), MUSIC_DIR)
+    parts = rel.split(os.sep)
+    if len(parts) >= 3:
+        return parts[-3], parts[-2]
+    if len(parts) == 2:
+        return None, parts[-2]
+    return None, None
 
 
 def load_cache() -> dict:
@@ -108,12 +128,17 @@ def cache_key(artist: str, title: str) -> str:
 
 
 def song_id_for_path(path: str) -> str:
-    """Stable short id from basename (unique within music/)."""
-    name = os.path.basename(path)
-    return hashlib.sha1(name.encode("utf-8")).hexdigest()[:16]
+    """Stable id from the path relative to music/, so album tracks can share a filename."""
+    rel = os.path.relpath(os.path.abspath(path), MUSIC_DIR)
+    return hashlib.sha1(rel.encode("utf-8")).hexdigest()[:16]
 
 
 def resolve_path_by_id(song_id: str) -> str | None:
+    from catalog import path_for_id
+
+    found = path_for_id(song_id)
+    if found and os.path.isfile(found):
+        return found
     for path in get_songs():
         if song_id_for_path(path) == song_id:
             return path
@@ -215,6 +240,7 @@ def read_tags(path: str) -> dict:
     """Return artist, title, originalyear, date, tracknumber, genre from file tags."""
     ext = os.path.splitext(path)[1].lower()
     artist = title = originalyear = date = tracknumber = genre = None
+    album = albumartist = discnumber = None
 
     try:
         if ext == ".mp3":
@@ -228,6 +254,9 @@ def read_tags(path: str) -> dict:
                 date = _easy_get(audio, "date")
                 tracknumber = _easy_get(audio, "tracknumber")
                 genre = _easy_get(audio, "genre")
+                album = _easy_get(audio, "album")
+                albumartist = _easy_get(audio, "albumartist")
+                discnumber = _easy_get(audio, "discnumber")
                 try:
                     id3 = ID3(path)
                     for frame_id in ("TDOR", "TORY", "TYER"):
@@ -243,6 +272,9 @@ def read_tags(path: str) -> dict:
             date = _easy_get(audio, "date") or _easy_get(audio, "year")
             tracknumber = _easy_get(audio, "tracknumber")
             genre = _easy_get(audio, "genre")
+            album = _easy_get(audio, "album")
+            albumartist = _easy_get(audio, "albumartist")
+            discnumber = _easy_get(audio, "discnumber")
             originalyear = (
                 _easy_get(audio, "originalyear")
                 or _easy_get(audio, "originaldate")
@@ -256,10 +288,17 @@ def read_tags(path: str) -> dict:
         artist = artist or fa
         title = title or ft
 
+    folder_artist, folder_album = folder_hints(path)
+    album = album or folder_album
+    albumartist = albumartist or folder_artist or (artist if album else None)
+
     info = read_audio_info(path)
     return {
         "artist": artist,
         "title": title,
+        "album": album or "",
+        "albumartist": albumartist or "",
+        "discnumber": discnumber,
         "originalyear": originalyear,
         "date": date,
         "tracknumber": tracknumber,
@@ -901,6 +940,9 @@ def build_song_summary(
         "filename": os.path.basename(path),
         "artist": artist,
         "title": title,
+        "album": tags.get("album") or "",
+        "album_artist": tags.get("albumartist") or "",
+        "disc": parse_track_number(tags.get("discnumber")),
         "year": year,
         "track_num": track_num,
         "genre": tags.get("genre") or "",
@@ -1112,16 +1154,14 @@ def find_duplicate_paths(new_paths: list[str]) -> list[dict]:
     if not new_paths:
         return []
 
-    idx = _ensure_library_index()
-    new_set = set(new_paths)
+    new_set = {os.path.abspath(path) for path in new_paths}
     key_to_existing: dict[str, str] = {}
-    for path, entry in (idx.get("entries") or {}).items():
-        if path in new_set:
+    for summary in get_library_summaries():
+        path = summary.get("path") or ""
+        if os.path.abspath(path) in new_set:
             continue
-        summary = entry.get("summary") or {}
-        tags = entry.get("tags") or {}
-        artist = summary.get("artist") or tags.get("artist") or ""
-        title = summary.get("title") or tags.get("title") or ""
+        artist = summary.get("artist") or ""
+        title = summary.get("title") or ""
         key = f"{normalize_name(artist)}|{normalize_name(title)}"
         if key and key != "|":
             key_to_existing.setdefault(key, path)
@@ -1149,67 +1189,13 @@ def find_duplicate_paths(new_paths: list[str]) -> list[dict]:
 
 
 def get_library_summaries(*, force: bool = False) -> list[dict]:
-    """
-    Return song summaries for all tracks, using path+mtime cache.
-    Persists library_index.json when the index changes.
-    """
-    global _library_index_dirty
-    idx = _ensure_library_index()
-    entries = idx.setdefault("entries", {})
-    paths = get_songs()
+    """Return song summaries for every track in the SQLite catalog."""
+    from catalog import iter_track_tags, sync_catalog
+
+    sync_catalog(force=force)
     meta = load_meta()
     year_cache = load_cache()
-
-    meta_mtime = _file_mtime_ns(META_FILE)
-    year_mtime = _file_mtime_ns(CACHE_FILE)
-    meta_changed = force or idx.get("meta_mtime_ns") != meta_mtime
-    year_changed = force or idx.get("year_cache_mtime_ns") != year_mtime
-    overlay_only = (meta_changed or year_changed) and not force
-
-    path_set = set(paths)
-    for stale in [p for p in list(entries.keys()) if p not in path_set]:
-        del entries[stale]
-        _library_index_dirty = True
-
-    summaries: list[dict] = []
-    for path in paths:
-        st = _file_stat(path)
-        entry = entries.get(path)
-        fresh = (
-            not force
-            and entry is not None
-            and st is not None
-            and entry.get("mtime_ns") == st[0]
-            and entry.get("size") == st[1]
-            and isinstance(entry.get("tags"), dict)
-        )
-        if fresh:
-            if overlay_only or not isinstance(entry.get("summary"), dict):
-                summary = build_song_summary(
-                    path, entry["tags"], meta=meta, cache=year_cache
-                )
-                entry["summary"] = summary
-                _library_index_dirty = True
-            else:
-                summary = entry["summary"]
-            summaries.append(summary)
-            continue
-
-        tags = read_tags(path)
-        summary = build_song_summary(path, tags, meta=meta, cache=year_cache)
-        entries[path] = {
-            "mtime_ns": st[0] if st else None,
-            "size": st[1] if st else None,
-            "tags": tags,
-            "summary": summary,
-        }
-        _library_index_dirty = True
-        summaries.append(summary)
-
-    idx["meta_mtime_ns"] = meta_mtime
-    idx["year_cache_mtime_ns"] = year_mtime
-    if _library_index_dirty:
-        _save_library_index_disk(idx)
-        _library_index_dirty = False
-
-    return summaries
+    return [
+        build_song_summary(path, tags, meta=meta, cache=year_cache)
+        for path, tags in iter_track_tags()
+    ]

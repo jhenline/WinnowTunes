@@ -8,9 +8,13 @@ Coda — local music library UI.
 
 from __future__ import annotations
 
+import json
 import mimetypes
 import os
-from typing import Any, Literal
+import secrets
+import time
+import urllib.parse
+from typing import Any, Callable, Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
@@ -22,15 +26,20 @@ from pydantic import BaseModel, Field
 from combined_lookup import run_combined_lookup
 from csv_match import match_csv_rows, matches_to_csv, parse_query_rows
 from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre
+from catalog import library_facts, list_albums, list_artists, query_track_tags, sync_catalog, track_count
 from music_lib import (
     CONFIDENCE_ORDER,
     ROOT,
     apply_metadata_fix,
     apply_year_fix,
+    build_song_summary,
+    cache_key,
     find_duplicate_paths,
     get_library_summaries,
     get_songs,
+    is_nested_track,
     list_new_song_paths,
+    load_cache,
     load_meta,
     mark_paths_ingested,
     resolve_path_by_id,
@@ -40,6 +49,30 @@ from music_lib import (
     utc_now_iso,
 )
 from openai_lookup import openai_configured
+from up2stream import Up2StreamError, join_group, normalize_host, playback_snapshot, slave_list
+from up2stream import pause as up2_pause
+from up2stream import play as up2_play
+from up2stream import resume as up2_resume
+from up2stream import seek as up2_seek
+from up2stream import set_mute as up2_set_mute
+from up2stream import set_slave_mute as up2_set_slave_mute
+from up2stream import set_slave_volume as up2_set_slave_volume
+from up2stream import set_volume as up2_set_volume
+from up2stream import stop as up2_stop
+from up2stream import ungroup as up2_ungroup
+from radio import RadioError
+from radio import add_favorite as radio_add_favorite
+from radio import favorites as radio_favorites
+from radio import is_hls as radio_is_hls
+from radio import register_click as radio_register_click
+from radio import remove_favorite as radio_remove_favorite
+from radio import search as radio_search
+from radio import stream_url as radio_stream_url
+from yamaha import YamahaError
+from yamaha import set_input as yamaha_set_input
+from yamaha import set_power as yamaha_set_power
+from yamaha import set_program as yamaha_set_program
+from yamaha import status as yamaha_status
 from year_lookup import MusicBrainzClient
 
 load_dotenv(os.path.join(ROOT, ".env"))
@@ -47,6 +80,12 @@ load_dotenv(os.path.join(ROOT, ".env"))
 STATIC_DIR = os.path.join(ROOT, "static")
 TEMPLATES_DIR = os.path.join(ROOT, "templates")
 ASSETS_DIR = os.path.join(ROOT, "assets")
+PLAYER_CONFIG_FILE = os.path.join(ROOT, "player_config.json")
+_player_state: dict[str, Any] = {
+    "song_id": None,
+    "media_url": None,
+    "fetched_ids": set(),
+}
 
 app = FastAPI(title="Coda", docs_url="/api/docs")
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -75,6 +114,72 @@ class BatchApplyBody(BaseModel):
     min_confidence: Literal["high", "medium"] = "high"
 
 
+class PlayerDeviceBody(BaseModel):
+    name: str
+    host: str
+
+
+class PlayerSelectionBody(BaseModel):
+    ids: list[str]
+
+
+class PlayerGroupHostBody(BaseModel):
+    id: str
+
+
+class PlayerStopBody(BaseModel):
+    ungroup: bool = False
+
+
+class PlayerPlayBody(BaseModel):
+    song_id: str
+    media_base_url: str
+
+
+class PlayerSeekBody(BaseModel):
+    seconds: float = Field(ge=0)
+
+
+class PlayerVolumeBody(BaseModel):
+    device_id: str
+    volume: int = Field(ge=0, le=100)
+
+
+class PlayerMuteBody(BaseModel):
+    device_id: str
+    mute: bool
+
+
+class YamahaInputBody(BaseModel):
+    input: str = Field(min_length=1, max_length=32)
+
+
+class YamahaPowerBody(BaseModel):
+    on: bool
+
+
+class YamahaProgramBody(BaseModel):
+    program: str = Field(min_length=1, max_length=32)
+
+
+class RadioFavoriteBody(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    stream_url: str = Field(min_length=8, max_length=500)
+    homepage: str = ""
+    stationuuid: str | None = None
+    codec: str = ""
+    country: str = ""
+    hls: bool = False
+
+
+class RadioPlayBody(BaseModel):
+    name: str = ""
+    stream_url: str = Field(min_length=8, max_length=500)
+    stationuuid: str | None = None
+    output: Literal["browser", "up2stream"] = "browser"
+    hls: bool = False
+
+
 def _public_song(s: dict) -> dict:
     """Drop absolute path from API responses."""
     out = {k: v for k, v in s.items() if k != "path"}
@@ -82,13 +187,396 @@ def _public_song(s: dict) -> dict:
 
 
 def _list_songs() -> list[dict]:
-    seed_meta_for_songs()
     return get_library_summaries()
+
+
+def _load_player_config() -> dict:
+    try:
+        with open(PLAYER_CONFIG_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def _save_player_config(cfg: dict) -> None:
+    tmp = PLAYER_CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, PLAYER_CONFIG_FILE)
+
+
+def _migrate_player_config(raw: dict) -> dict:
+    devices: list[dict] = []
+    seen_ids: set[str] = set()
+    incoming = raw.get("devices") if isinstance(raw.get("devices"), list) else []
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        try:
+            host = normalize_host(str(item.get("host") or ""))
+        except ValueError:
+            continue
+        did = str(item.get("id") or "").strip() or secrets.token_hex(4)
+        while did in seen_ids:
+            did = secrets.token_hex(4)
+        seen_ids.add(did)
+        devices.append({"id": did, "name": name or host, "host": host})
+    if not devices:
+        fallback = (raw.get("host") or os.environ.get("UP2STREAM_HOST") or "").strip()
+        if fallback:
+            try:
+                host = normalize_host(fallback)
+                devices.append(
+                    {"id": secrets.token_hex(4), "name": "UP2STREAM", "host": host}
+                )
+            except ValueError:
+                pass
+    ids = {d["id"] for d in devices}
+    selected = raw.get("selected_ids") if isinstance(raw.get("selected_ids"), list) else []
+    selected_ids = [str(s) for s in selected if str(s) in ids]
+    if not selected_ids and devices:
+        selected_ids = [devices[0]["id"]]
+    group_host_id = str(raw.get("group_host_id") or "")
+    if group_host_id not in ids:
+        group_host_id = selected_ids[0] if selected_ids else ""
+    return {
+        "devices": devices,
+        "selected_ids": selected_ids,
+        "group_host_id": group_host_id,
+    }
+
+
+def _player_config() -> dict:
+    raw = _load_player_config()
+    migrated = _migrate_player_config(raw)
+    stale = (
+        "host" in raw
+        or not isinstance(raw.get("devices"), list)
+        or "group_host_id" not in raw
+    )
+    if stale:
+        _save_player_config(migrated)
+    return migrated
+
+
+def _persist_player_config(cfg: dict) -> dict:
+    migrated = _migrate_player_config(cfg)
+    _save_player_config(migrated)
+    return migrated
+
+
+def _player_host() -> str | None:
+    selected = _selected_devices()
+    if not selected:
+        return None
+    if len(selected) >= 2:
+        return _group_host_device(selected)["host"]
+    return selected[0]["host"]
+
+
+def _selected_devices() -> list[dict]:
+    cfg = _player_config()
+    by_id = {d["id"]: d for d in cfg["devices"]}
+    return [by_id[i] for i in cfg["selected_ids"] if i in by_id]
+
+
+def _require_selected_devices() -> list[dict]:
+    devices = _selected_devices()
+    if not devices:
+        raise HTTPException(400, "Select at least one UP2STREAM device")
+    return devices
+
+
+def _device_by_id(device_id: str) -> dict:
+    for device in _player_config()["devices"]:
+        if device["id"] == device_id:
+            return device
+    raise HTTPException(404, "Device not found")
+
+
+DEFAULT_SYNC_HOST = "192.168.1.91"
+
+
+def _pinned_sync_host(selected: list[dict]) -> dict | None:
+    if len(selected) < 2:
+        return None
+    return next((d for d in selected if d.get("host") == DEFAULT_SYNC_HOST), None)
+
+
+def _group_host_device(selected: list[dict] | None = None) -> dict | None:
+    selected = _selected_devices() if selected is None else selected
+    if not selected:
+        return None
+    pinned = _pinned_sync_host(selected)
+    if pinned:
+        return pinned
+    cfg = _player_config()
+    host_id = cfg.get("group_host_id")
+    return next((d for d in selected if d["id"] == host_id), selected[0])
+
+
+def _release_group() -> None:
+    host_id = _player_state.get("grouped_host_id") or _player_config().get("group_host_id")
+    if not host_id:
+        return
+    try:
+        device = _device_by_id(host_id)
+    except HTTPException:
+        _player_state["grouped_host_id"] = None
+        return
+    try:
+        up2_ungroup(device["host"])
+    except Up2StreamError:
+        pass
+    _player_state["grouped_host_id"] = None
+
+
+def _slave_ips(master_host: str) -> set[str]:
+    slaves = slave_list(master_host)
+    ips = set()
+    for slave in slaves:
+        if isinstance(slave, dict):
+            ip = _host_ip(str(slave.get("ip") or ""))
+            if ip:
+                ips.add(ip)
+    return ips
+
+
+def _ensure_group() -> tuple[dict, list[dict]]:
+    selected = _require_selected_devices()
+    if len(selected) < 2:
+        _release_group()
+        return selected[0], []
+    host = _group_host_device(selected)
+    guests = [d for d in selected if d["id"] != host["id"]]
+    previous = _player_state.get("grouped_host_id")
+    if previous and previous != host["id"]:
+        try:
+            up2_ungroup(_device_by_id(previous)["host"])
+        except (HTTPException, Up2StreamError):
+            pass
+    missing = guests
+    for _attempt in (1, 2):
+        try:
+            joined = _slave_ips(host["host"])
+        except Up2StreamError:
+            joined = set()
+        missing = [g for g in guests if _host_ip(g["host"]) not in joined]
+        if not missing:
+            break
+        errors: list[str] = []
+        for guest in missing:
+            try:
+                join_group(guest["host"], host["host"])
+            except Up2StreamError as e:
+                errors.append(f"{guest['name']}: {e}")
+        if errors and _attempt == 2 and len(errors) == len(missing):
+            raise HTTPException(502, "; ".join(errors))
+        time.sleep(1.2)
+    if missing:
+        names = ", ".join(g["name"] for g in missing)
+        raise HTTPException(
+            502,
+            f"{names} did not join {host['name']}. "
+            "Allow those speakers to reach each other.",
+        )
+    _player_state["grouped_host_id"] = host["id"]
+    return host, guests
+
+
+def _transport_target() -> dict:
+    selected = _require_selected_devices()
+    if len(selected) >= 2:
+        return _group_host_device(selected)
+    return selected[0]
+
+
+def _group_status() -> dict:
+    selected = _selected_devices()
+    host = _group_host_device(selected) if selected else None
+    info = {
+        "group_host_id": host["id"] if host else None,
+        "group_host_name": host["name"] if host else None,
+        "grouped": len(selected) >= 2,
+        "group_ready": False,
+        "group_missing": [],
+    }
+    if len(selected) < 2 or not host:
+        return info
+    try:
+        joined = _slave_ips(host["host"])
+    except Up2StreamError as e:
+        info["group_error"] = str(e)
+        info["group_missing"] = [d["name"] for d in selected if d["id"] != host["id"]]
+        return info
+    missing = [d["name"] for d in selected if d["id"] != host["id"] and _host_ip(d["host"]) not in joined]
+    info["group_missing"] = missing
+    info["group_ready"] = not missing
+    return info
+
+
+def _run_on_selected(fn: Callable[[dict], Any]) -> dict:
+    devices = _require_selected_devices()
+    ok: list[str] = []
+    errors: list[dict] = []
+    for device in devices:
+        try:
+            fn(device)
+            ok.append(device["id"])
+        except Up2StreamError as e:
+            errors.append({"id": device["id"], "name": device["name"], "error": str(e)})
+    if not ok:
+        raise HTTPException(502, errors[0]["error"] if errors else "No devices responded")
+    return {"ok": True, "device_ids": ok, "errors": errors}
+
+
+def _abs_media_url(base: str, song_id: str) -> str:
+    parsed = urllib.parse.urlparse((base or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(
+            400, "media_base_url must be an origin like http://192.168.1.128:8765"
+        )
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        raise HTTPException(
+            400, "media_base_url must be an origin like http://192.168.1.128:8765"
+        )
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    path = resolve_path_by_id(song_id)
+    ext = os.path.splitext(path)[1].lstrip(".").lower() if path else "mp3"
+    if ext not in ("mp3", "flac"):
+        ext = "mp3"
+    return f"{origin}/api/media/{song_id}.{ext}"
+
+
+def _player_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, Up2StreamError):
+        return HTTPException(502, str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(400, str(exc))
+    return HTTPException(502, str(exc))
+
+
+def _host_ip(host: str | None) -> str | None:
+    if not host:
+        return None
+    return host.split(":")[0]
+
+
+def _request_ip(request: Request) -> str | None:
+    if request.client and request.client.host:
+        return request.client.host
+    return None
+
+
+def _fetched_ids() -> set[str]:
+    ids = _player_state.get("fetched_ids")
+    if not isinstance(ids, set):
+        ids = set()
+        _player_state["fetched_ids"] = ids
+    return ids
+
+
+def _note_media_fetch(request: Request) -> None:
+    client = _request_ip(request)
+    if not client:
+        return
+    fetched = _fetched_ids()
+    for device in _player_config()["devices"]:
+        if _host_ip(device["host"]) == client:
+            fetched.add(device["id"])
+
+
+def _player_flags() -> dict[str, Any]:
+    selected = _selected_devices()
+    selected_ids = {d["id"] for d in selected}
+    fetched = _fetched_ids()
+    host = _group_host_device(selected) if len(selected) >= 2 else None
+    if host:
+        media_fetched = host["id"] in fetched
+    else:
+        media_fetched = bool(selected_ids and fetched.intersection(selected_ids))
+    return {
+        "song_id": _player_state.get("song_id"),
+        "media_fetched": media_fetched,
+        "selected_ids": [d["id"] for d in selected],
+        **_group_status(),
+    }
+
+
+def _live_device(device: dict, selected_ids: set[str]) -> dict:
+    out = {
+        "id": device["id"],
+        "name": device["name"],
+        "host": device["host"],
+        "selected": device["id"] in selected_ids,
+        "media_fetched": device["id"] in _fetched_ids(),
+    }
+    try:
+        snap = playback_snapshot(device["host"], timeout=2.5)
+        out.update(snap)
+    except Up2StreamError as e:
+        out["reachable"] = False
+        out["error"] = str(e)
+    return out
 
 
 @app.get("/", response_class=HTMLResponse)
 def index(request: Request):
     return templates.TemplateResponse(request, "index.html", {"title": "Coda"})
+
+
+@app.get("/api/library/artists")
+def api_library_artists():
+    sync_catalog()
+    artists = list_artists()
+    return {"total": len(artists), "library_total": track_count(), "artists": artists}
+
+
+@app.get("/api/library/stats")
+def api_library_stats():
+    facts = library_facts()
+    meta = load_meta()
+    cache = load_cache()
+    counts = {"verified": 0, "high": 0, "medium": 0, "low": 0, "missing": 0}
+    verified_n = 0
+    for artist, title, year in facts["rows"]:
+        key = cache_key(artist, title)
+        entry = meta.get(key, {})
+        verified = bool(entry.get("verified", False))
+        confidence = entry.get("confidence")
+        if not confidence:
+            if verified:
+                confidence = "verified"
+            elif key in cache and cache[key] is not None:
+                confidence = "medium"
+            elif year is None:
+                confidence = "missing"
+            else:
+                confidence = "low"
+        if confidence not in counts:
+            confidence = "missing"
+        counts[confidence] += 1
+        if verified:
+            verified_n += 1
+    return {
+        "artists": facts["artists"],
+        "albums": facts["albums"],
+        "tracks": facts["tracks"],
+        "verified": verified_n,
+        "counts": counts,
+    }
+
+
+@app.get("/api/library/albums")
+def api_library_albums(artist_id: int | None = None):
+    sync_catalog()
+    albums = list_albums(artist_id)
+    return {"total": len(albums), "library_total": track_count(), "albums": albums}
 
 
 @app.get("/api/songs")
@@ -99,16 +587,37 @@ def api_songs(
         description="Comma list: verified,high,medium,low,missing or 'needs_review'",
     ),
     verified: bool | None = None,
+    artist_id: int | None = None,
+    album_id: int | None = None,
     sort: str = Query(
         default="track",
-        pattern="^(track|year|artist|title|confidence|genre|duration|format)$",
+        pattern="^(track|year|artist|title|confidence|genre|duration|format|album)$",
     ),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
 ):
-    all_songs = _list_songs()
-    songs = all_songs
+    scoped = bool((q or "").strip()) or artist_id is not None or album_id is not None or bool(confidence) or verified is not None
+    if not scoped:
+        return {
+            "total": 0,
+            "library_total": track_count(),
+            "counts": {},
+            "verified": 0,
+            "songs": [],
+            "browse": "artists",
+        }
 
-    if q:
+    if album_id is not None or artist_id is not None or (q or "").strip():
+        meta = load_meta()
+        cache = load_cache()
+        limit = None if album_id is not None else 500
+        rows = query_track_tags(artist_id=artist_id, album_id=album_id, q=q, limit=limit)
+        songs = [build_song_summary(path, tags, meta=meta, cache=cache) for path, tags in rows]
+        all_songs = songs
+    else:
+        all_songs = _list_songs()
+        songs = all_songs
+
+    if q and album_id is None and artist_id is None:
         ql = q.lower().strip()
         songs = [
             s
@@ -117,6 +626,8 @@ def api_songs(
             or ql in (s["title"] or "").lower()
             or ql in (s["filename"] or "").lower()
             or ql in (s.get("genre") or "").lower()
+            or ql in (s.get("album") or "").lower()
+            or ql in (s.get("album_artist") or "").lower()
         ]
 
     if confidence:
@@ -140,7 +651,9 @@ def api_songs(
         if sort == "year":
             return (s.get("year") is None, s.get("year") or 0, s["artist"].lower(), s["title"].lower())
         if sort == "artist":
-            return (s["artist"].lower(), s["title"].lower())
+            return (s["artist"].lower(), (s.get("album") or "").lower(), s.get("track_num") or 0, s["title"].lower())
+        if sort == "album":
+            return ((s.get("album_artist") or s["artist"]).lower(), (s.get("album") or "").lower(), s.get("disc") or 0, s.get("track_num") is None, s.get("track_num") or 0)
         if sort == "title":
             return (s["title"].lower(), s["artist"].lower())
         if sort == "confidence":
@@ -159,8 +672,7 @@ def api_songs(
             )
         if sort == "format":
             return ((s.get("format") or "").lower(), s["artist"].lower(), s["title"].lower())
-        # track
-        return (s.get("track_num") is None, s.get("track_num") or 0, s["filename"])
+        return (s.get("disc") or 0, s.get("track_num") is None, s.get("track_num") or 0, s["title"].lower())
 
     songs.sort(key=sort_key, reverse=reverse)
 
@@ -172,11 +684,19 @@ def api_songs(
         if s.get("verified"):
             verified_n += 1
 
+    shown = songs
+    truncated = False
+    if album_id is None and len(shown) > 500:
+        shown = shown[:500]
+        truncated = True
+
     return {
         "total": len(songs),
+        "library_total": track_count(),
+        "truncated": truncated,
         "counts": counts,
         "verified": verified_n,
-        "songs": [_public_song(s) for s in songs],
+        "songs": [_public_song(s) for s in shown],
     }
 
 
@@ -290,7 +810,8 @@ def api_patch_song(song_id: str, body: SongPatch):
 
 
 @app.get("/api/media/{song_id}")
-def api_media(song_id: str):
+@app.get("/api/media/{song_id}.{ext}")
+def api_media(request: Request, song_id: str, ext: str | None = None):
     path = resolve_path_by_id(song_id)
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Song not found")
@@ -298,6 +819,7 @@ def api_media(song_id: str):
     if not mime:
         ext = os.path.splitext(path)[1].lower()
         mime = "audio/flac" if ext == ".flac" else "audio/mpeg"
+    _note_media_fetch(request)
     return FileResponse(path, media_type=mime, filename=os.path.basename(path))
 
 
@@ -305,7 +827,345 @@ def api_media(song_id: str):
 def api_status():
     return {
         "openai_configured": openai_configured(),
+        "up2stream_host": _player_host(),
     }
+
+
+@app.get("/api/player")
+def api_player():
+    return api_player_devices()
+
+
+@app.get("/api/player/devices")
+def api_player_devices():
+    cfg = _player_config()
+    selected = set(cfg["selected_ids"])
+    devices = [_live_device(d, selected) for d in cfg["devices"]]
+    flags = _player_flags()
+    reachable = any(d.get("reachable") for d in devices if d["id"] in selected)
+    return {
+        "devices": devices,
+        "host": _player_host(),
+        "reachable": reachable,
+        **flags,
+    }
+
+
+@app.post("/api/player/devices")
+def api_player_devices_add(body: PlayerDeviceBody):
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Device name is required")
+    try:
+        host = normalize_host(body.host)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    cfg = _player_config()
+    device = {"id": secrets.token_hex(4), "name": name, "host": host}
+    cfg["devices"].append(device)
+    if not cfg["selected_ids"]:
+        cfg["selected_ids"] = [device["id"]]
+    _persist_player_config(cfg)
+    return device
+
+
+@app.put("/api/player/devices/{device_id}")
+def api_player_devices_update(device_id: str, body: PlayerDeviceBody):
+    cfg = _player_config()
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "Device name is required")
+    try:
+        host = normalize_host(body.host)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    for device in cfg["devices"]:
+        if device["id"] == device_id:
+            device["name"] = name
+            device["host"] = host
+            _persist_player_config(cfg)
+            return device
+    raise HTTPException(404, "Device not found")
+
+
+@app.delete("/api/player/devices/{device_id}")
+def api_player_devices_delete(device_id: str):
+    cfg = _player_config()
+    before = len(cfg["devices"])
+    cfg["devices"] = [d for d in cfg["devices"] if d["id"] != device_id]
+    if len(cfg["devices"]) == before:
+        raise HTTPException(404, "Device not found")
+    cfg["selected_ids"] = [i for i in cfg["selected_ids"] if i != device_id]
+    _persist_player_config(cfg)
+    _fetched_ids().discard(device_id)
+    return {"ok": True}
+
+
+@app.put("/api/player/selection")
+def api_player_selection(body: PlayerSelectionBody):
+    cfg = _player_config()
+    ids = {d["id"] for d in cfg["devices"]}
+    cfg["selected_ids"] = [i for i in body.ids if i in ids]
+    selected = [d for d in cfg["devices"] if d["id"] in set(cfg["selected_ids"])]
+    pinned = _pinned_sync_host(selected)
+    if pinned:
+        cfg["group_host_id"] = pinned["id"]
+    elif cfg.get("group_host_id") not in set(cfg["selected_ids"]):
+        cfg["group_host_id"] = cfg["selected_ids"][0] if cfg["selected_ids"] else ""
+    _persist_player_config(cfg)
+    if len(cfg["selected_ids"]) < 2:
+        _release_group()
+    return {"selected_ids": cfg["selected_ids"], "group_host_id": cfg.get("group_host_id")}
+
+
+@app.put("/api/player/group-host")
+def api_player_group_host(body: PlayerGroupHostBody):
+    cfg = _player_config()
+    if body.id not in {d["id"] for d in cfg["devices"]}:
+        raise HTTPException(404, "Device not found")
+    if body.id not in cfg["selected_ids"]:
+        raise HTTPException(400, "Sync host must be a selected device")
+    cfg["group_host_id"] = body.id
+    _persist_player_config(cfg)
+    return {"group_host_id": body.id}
+
+
+@app.post("/api/player/play")
+def api_player_play(body: PlayerPlayBody):
+    path = resolve_path_by_id(body.song_id)
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "Song not found")
+    media_url = _abs_media_url(body.media_base_url, body.song_id)
+    selected = _require_selected_devices()
+    if len(selected) >= 2:
+        host, _guests = _ensure_group()
+        try:
+            up2_play(host["host"], media_url)
+        except Up2StreamError as e:
+            raise _player_http_error(e) from e
+        result = {"ok": True, "device_ids": [host["id"]], "errors": [], "group_host_id": host["id"]}
+    else:
+        _release_group()
+        result = _run_on_selected(lambda d: up2_play(d["host"], media_url))
+    _player_state["song_id"] = body.song_id
+    _player_state["media_url"] = media_url
+    _player_state["fetched_ids"] = set()
+    result["song_id"] = body.song_id
+    return result
+
+
+@app.post("/api/player/pause")
+def api_player_pause():
+    target = _transport_target()
+    try:
+        up2_pause(target["host"])
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return {"ok": True, "device_ids": [target["id"]], "errors": []}
+
+
+@app.post("/api/player/resume")
+def api_player_resume():
+    target = _transport_target()
+    try:
+        up2_resume(target["host"])
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return {"ok": True, "device_ids": [target["id"]], "errors": []}
+
+
+@app.post("/api/player/stop")
+def api_player_stop(body: PlayerStopBody | None = None):
+    body = body or PlayerStopBody()
+    target = _transport_target()
+    try:
+        up2_stop(target["host"])
+    except Up2StreamError as e:
+        if not body.ungroup:
+            raise _player_http_error(e) from e
+    if body.ungroup or len(_selected_devices()) < 2:
+        _release_group()
+    _player_state["song_id"] = None
+    _player_state["media_url"] = None
+    _player_state["fetched_ids"] = set()
+    return {"ok": True, "device_ids": [target["id"]], "errors": []}
+
+
+@app.post("/api/player/seek")
+def api_player_seek(body: PlayerSeekBody):
+    target = _transport_target()
+    try:
+        up2_seek(target["host"], body.seconds)
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return {"ok": True, "device_ids": [target["id"]], "errors": [], "seconds": body.seconds}
+
+
+@app.post("/api/player/volume")
+def api_player_volume(body: PlayerVolumeBody):
+    device = _device_by_id(body.device_id)
+    selected = _selected_devices()
+    host = _group_host_device(selected) if len(selected) >= 2 else None
+    try:
+        if host and device["id"] != host["id"] and device["id"] in {d["id"] for d in selected}:
+            volume = up2_set_slave_volume(host["host"], device["host"], body.volume)
+        else:
+            volume = up2_set_volume(device["host"], body.volume)
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return {"ok": True, "device_id": device["id"], "volume": volume}
+
+
+@app.post("/api/player/mute")
+def api_player_mute(body: PlayerMuteBody):
+    device = _device_by_id(body.device_id)
+    selected = _selected_devices()
+    host = _group_host_device(selected) if len(selected) >= 2 else None
+    try:
+        if host and device["id"] != host["id"] and device["id"] in {d["id"] for d in selected}:
+            muted = up2_set_slave_mute(host["host"], device["host"], body.mute)
+        else:
+            muted = up2_set_mute(device["host"], body.mute)
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return {"ok": True, "device_id": device["id"], "mute": muted}
+
+
+@app.get("/api/player/playback")
+def api_player_playback():
+    flags = _player_flags()
+    selected = _selected_devices()
+    selected_ids = {d["id"] for d in selected}
+    live = [_live_device(d, selected_ids) for d in selected]
+    host = _group_host_device(selected) if len(selected) >= 2 else (selected[0] if selected else None)
+    primary = next((d for d in live if host and d["id"] == host["id"]), live[0] if live else None)
+    out = {
+        "host": _player_host(),
+        "reachable": any(d.get("reachable") for d in live),
+        "devices": live,
+        "status": "stop",
+        "position_secs": 0.0,
+        "duration_secs": None,
+        **flags,
+    }
+    if primary:
+        out["status"] = primary.get("status") or "stop"
+        out["position_secs"] = primary.get("position_secs") or 0.0
+        out["duration_secs"] = primary.get("duration_secs")
+        if primary.get("reachable") is False:
+            out["error"] = primary.get("error")
+            out["reachable"] = False
+    elif not selected:
+        out["reachable"] = False
+        out["error"] = "Select at least one UP2STREAM device"
+    return out
+
+
+def _yamaha_http_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, YamahaError):
+        return HTTPException(502, str(exc))
+    if isinstance(exc, ValueError):
+        return HTTPException(400, str(exc))
+    return HTTPException(502, str(exc))
+
+
+@app.get("/api/yamaha")
+def api_yamaha():
+    try:
+        return yamaha_status()
+    except YamahaError as e:
+        raise _yamaha_http_error(e) from e
+
+
+@app.post("/api/yamaha/input")
+def api_yamaha_input(body: YamahaInputBody):
+    try:
+        return yamaha_set_input(body.input)
+    except (YamahaError, ValueError) as e:
+        raise _yamaha_http_error(e) from e
+
+
+@app.post("/api/yamaha/power")
+def api_yamaha_power(body: YamahaPowerBody):
+    try:
+        return yamaha_set_power(body.on)
+    except YamahaError as e:
+        raise _yamaha_http_error(e) from e
+
+
+@app.post("/api/yamaha/program")
+def api_yamaha_program(body: YamahaProgramBody):
+    try:
+        return yamaha_set_program(body.program)
+    except (YamahaError, ValueError) as e:
+        raise _yamaha_http_error(e) from e
+
+
+def _play_url_on_selected(url: str) -> dict:
+    selected = _require_selected_devices()
+    if len(selected) >= 2:
+        host, _guests = _ensure_group()
+        try:
+            up2_play(host["host"], url)
+        except Up2StreamError as e:
+            raise _player_http_error(e) from e
+        return {"ok": True, "device_ids": [host["id"]], "errors": [], "group_host_id": host["id"]}
+    _release_group()
+    return _run_on_selected(lambda d: up2_play(d["host"], url))
+
+
+@app.get("/api/radio/search")
+def api_radio_search(q: str = ""):
+    try:
+        return {"stations": radio_search(q)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except RadioError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@app.get("/api/radio/favorites")
+def api_radio_favorites():
+    return {"stations": radio_favorites()}
+
+
+@app.post("/api/radio/favorites")
+def api_radio_favorites_add(body: RadioFavoriteBody):
+    try:
+        station = radio_add_favorite(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return station
+
+
+@app.delete("/api/radio/favorites/{favorite_id}")
+def api_radio_favorites_delete(favorite_id: str):
+    try:
+        radio_remove_favorite(favorite_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    return {"ok": True}
+
+
+@app.post("/api/radio/play")
+def api_radio_play(body: RadioPlayBody):
+    try:
+        url = radio_stream_url(body.stream_url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    hls = radio_is_hls(url, body.hls)
+    if body.output == "up2stream" and hls:
+        raise HTTPException(400, "This station uses HLS and cannot play on the speakers")
+    radio_register_click(body.stationuuid)
+    result: dict[str, Any] = {
+        "name": body.name,
+        "stream_url": url,
+        "hls": hls,
+        "output": body.output,
+    }
+    if body.output == "up2stream":
+        result.update(_play_url_on_selected(url))
+    return result
 
 
 @app.post("/api/songs/{song_id}/lookup")
@@ -526,8 +1386,11 @@ def api_library_rescan(
     Detect files in music/ not yet through Rescan/Ingest (separate from UI listing).
     With ingest=true (default), seed meta and run year + genre pipelines on those only.
     """
+    sync_catalog()
     new_paths = list_new_song_paths()
-    duplicates = find_duplicate_paths(new_paths)
+    nested_paths = [path for path in new_paths if is_nested_track(path)]
+    flat_paths = [path for path in new_paths if not is_nested_track(path)]
+    duplicates = find_duplicate_paths(flat_paths)
 
     if not new_paths:
         # Still refresh summaries so deleted files drop out of the index
@@ -550,8 +1413,8 @@ def api_library_rescan(
             "skipped_unsupported": 0,
         }
 
-    # Seed meta for newcomers only, then index them for display
-    seed_meta_for_songs(new_paths)
+    # Year lookup and renaming stay on loose singles. Album folders are indexed only.
+    seed_meta_for_songs(flat_paths)
     get_library_summaries()
 
     year_looked_up = 0
@@ -562,7 +1425,12 @@ def api_library_rescan(
 
     if ingest:
         lookup = GenreLookup(mb=_mb)
-        for path in new_paths:
+        for path in nested_paths:
+            if not os.path.isfile(path):
+                continue
+            new_songs_out.append(_public_song(song_summary(path)))
+            finalized_paths.append(path)
+        for path in flat_paths:
             if not os.path.isfile(path):
                 continue
             path_after = path
