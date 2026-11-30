@@ -1,204 +1,156 @@
 # Coda
 
-<img src="assets/logo.png" width="300" alt="Coda" />
+Coda is a local player for a folder of `.mp3` and `.flac` files. Open it in a browser to browse artists and albums, queue tracks, and play them on this machine or on UP2STREAM speakers. It can also play internet radio and control a Yamaha RX-V673. The same UI can look up and fix years and genres.
 
-Coda helps you curate a large music folder and normalize volume across tracks. Put your `.mp3` and/or `.flac` files in a `music/` subfolder and use the curator to play, keep, or delete—then optionally normalize loudness so everything plays at a consistent level.
-
-### Why this project?
-
-I was going through a large folder of singles and needed a quick way to play them and either accept or delete them. Being able to play the songs in the terminal and press **k** to keep or **d** to delete from disk makes that process much faster than opening each file in a player and managing deletions by hand, loading the songs into another tool, etc. There is also an option so that every x seconds, the player will jump 30 seconds or you can press the spacebar to jump 30 seconds manually. This helps you identify whether or not you recognize/like the song. 
-
-There is also a script to normalize the audio level so all tracks match when done, and a retagger to turn the folder into one Plex compilation album ordered by release year.
+Audio files in `music/` stay the source of truth. Coda keeps a SQLite index of artists, albums, genres, and tracks in `catalog.sqlite`, rebuilt from tags when the library changes.
 
 ---
 
 ## Setup
 
 ```bash
-cd /path/to/music
+cd /path/to/coda
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+mkdir -p music
+cp .env.example .env
 ```
 
-Use `.venv/bin/python` (or an activated venv) for `retag_album.py`. The curator and normalizer only need system Python and ffmpeg.
+Put your audio files in `music/`. Year lookups that use OpenAI need `OPENAI_API_KEY` in `.env` (optional `OPENAI_MODEL`, default `gpt-4o-mini`). MusicBrainz lookups and genre fill work without it.
+
+ffmpeg is only needed for the command-line curator and volume normalizer.
 
 ---
 
-## 1. Coda curator (`curate_music.py`)
-
-The main app: a terminal tool to go through songs one at a time—play, keep, or delete. Progress is saved so you can resume later.
-
-### Requirements
-
-- **Python 3**
-- **ffplay** (from [ffmpeg](https://ffmpeg.org/); e.g. `brew install ffmpeg`) for 10s/1min sampling
-- Run in an **interactive terminal** (real TTY)
-
-### Usage
+## Run
 
 ```bash
-cd /path/to/music   # folder containing curate_music.py and music/
-python3 curate_music.py
-```
-
-### Keys
-
-| Key      | Action                                      |
-|----------|---------------------------------------------|
-| **k**    | Keep song (saved to progress, skip next run) |
-| **d**    | Delete file from disk and go to next         |
-| **space**| Skip ahead 30 seconds (while playing)       |
-| **q**    | Quit                                        |
-
-### Playback
-
-- **With config default:** plays 10 seconds, skips 1 minute, plays 10 seconds, etc., so you can sample each track quickly.
-- **Full song:** set `"auto_skip": false` in config (see below).
-
-### Config: `curate_config.json`
-
-Create in the same folder as `curate_music.py` to change behavior:
-
-```json
-{
-  "auto_skip": true
-}
-```
-
-- **`true`** (default) – 10 sec / skip 1 min / 10 sec sampling.
-- **`false`** – play each song in full.
-
-You can copy `curate_config.json.example` to `curate_config.json` and edit.
-
-### Progress: `curate_progress.txt`
-
-Lists paths of songs you’ve already kept. Those are skipped when you run Coda again. Do not edit while the app is running.
-
----
-
-## 2. Volume normalizer (`normalize_volume.py`)
-
-Normalizes loudness of all `.mp3` and `.flac` files in `music/` to a target LUFS (EBU R128), so playback volume is consistent.
-
-### Requirements
-
-- **Python 3**
-- **ffmpeg** and **ffprobe** (e.g. `brew install ffmpeg`)
-
-### Usage
-
-```bash
-cd /path/to/music
-python3 normalize_volume.py              # normalize all tracks
-python3 normalize_volume.py --dry-run    # show what would be done, no changes
-python3 normalize_volume.py --lufs -16   # use -16 LUFS (Apple-style)
-```
-
-### Target loudness
-
-- **-14 LUFS** (default) – Common for streaming (Spotify, YouTube). Slightly louder.
-- **-16 LUFS** – Apple Music–style. Slightly quieter, more dynamic.
-
-Files are re-encoded in place (MP3 at 320 kbps, FLAC lossless). Back up the `music/` folder if you want to keep originals.
-
----
-
-## 3. Year review UI (`webapp.py`)
-
-Local web UI to browse every track, fix wrong years, mark them verified, and re-query **MusicBrainz + OpenAI** with confidence scoring.
-
-### Requirements
-
-- Same venv as retag: `pip install -r requirements.txt` (FastAPI, uvicorn, jinja2, mutagen, openai, python-dotenv)
-- Optional but recommended: `OPENAI_API_KEY` in a gitignored `.env` in this folder (optional `OPENAI_MODEL`, default `gpt-4o-mini`)
-
-```bash
-# .env
-OPENAI_API_KEY=sk-...
-# OPENAI_MODEL=gpt-4o-mini
-```
-
-### Usage
-
-```bash
-cd /path/to/music
 .venv/bin/python webapp.py
 # open http://127.0.0.1:8765
 ```
 
-Bind host/port via env (defaults: `127.0.0.1:8765`, reload on):
+Bind host and port with env vars (defaults: `127.0.0.1:8765`, reload on):
 
 ```bash
 HOST=0.0.0.0 PORT=8765 RELOAD=0 .venv/bin/python webapp.py
 ```
 
-### Run on a Debian / Ubuntu server
+To keep it running on a Debian or Ubuntu host, see **[deploy/README.md](deploy/README.md)** for the systemd unit and optional nginx basic auth.
 
-To keep the UI up 24/7 and open it from multiple machines, install on a always-on host. See **[deploy/README.md](deploy/README.md)** for clone/venv, `rsync` of `music/` + curation state, a **systemd** unit (`deploy/winnowtunes.service`), and optional **nginx** basic auth (`deploy/nginx-winnowtunes.conf`).
+Coda has **no built-in login**. Use a trusted LAN, Tailscale/VPN, or reverse-proxy auth before exposing it beyond your network.
 
-The app has **no built-in login** — use a trusted LAN, Tailscale/VPN, or reverse-proxy auth before exposing it beyond your network.
+---
 
-### What you can do
+## Player
 
-- Search / filter by confidence (`Needs review`, verified, high, medium, low, missing)
-- Edit artist/title/year — writes **tags**, updates the filename, updates cache/meta, marks **verified**
-- **Verify** accepts the current year without changing it
-- **Play** previews the local file in the browser
-- **Lookup** / **Lookup batch** query MusicBrainz **and** OpenAI:
-  - If both agree on the year → **auto-apply** year + OpenAI artist/title to tags/filename and mark verified
-  - If they disagree or only one has a year → update suggestions in `songs_meta.json` only (review in Edit)
-  - Verified songs are skipped unless forced
-- **Preview apply high** / **Apply high** writes remaining high-confidence suggestions and verifies them
+Choose **Output** before you play.
+
+- **Browser** plays on this page.
+- **UP2STREAM** plays on the checked Linkplay / Arylic speakers. Add each speaker by name and IP; the list is stored in `player_config.json`. Each speaker has its own volume and mute.
+- With two or more speakers checked, they play in sync. The host is the speaker at `DEFAULT_SYNC_HOST` in `webapp.py` when that speaker is checked; otherwise it is the saved group host.
+
+### Local music
+
+Browse by **Artist**, **Album**, or **Tracks**. Search by artist, title, album, or genre. Filter by year confidence, sort the table, and show or hide columns.
+
+- **Play** starts a song. **Queue** adds it.
+- **Play all** and **Shuffle all** replace the queue with the songs currently shown and start the first one.
+- The player bar stays available when the library is collapsed: pause, next, stop, seek, and the queue.
+
+### Radio
+
+Search [Radio Browser](https://www.radio-browser.info/) by station name and save favorites in `radio_favorites.json`. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.
+
+### Receiver
+
+The options menu talks to a Yamaha RX-V673 at `HOST` in `yamaha.py`. It can turn the main zone on or put it in standby, pick an input, and switch between 2 Channel Stereo and 7 Channel Stereo. Playback does not turn the receiver on by itself. Choosing an input while the zone is in standby does power it on.
+
+---
+
+## Library tools
+
+These live in the options menu.
+
+| Action | What it does |
+|--------|----------------|
+| **Library stats** | Artist, album, and track counts, plus year-confidence totals |
+| **Fix tags** | Shows year editing, Verify, Edit, and Lookup on each track |
+| **Lookup batch** | Asks MusicBrainz and OpenAI for the next N unverified songs (Batch size). Does not walk the whole library in one click |
+| **Fill genres** | Writes MusicBrainz genres for the next N songs. Blanks and leftover junk tags go first. No OpenAI |
+| **Rescan / Ingest** | Picks up files not yet processed (year lookup and genre) |
+| **Match CSV** | Upload `artist,song_title` rows and download the ones found in the library |
+| **Apply high** / **Preview apply high** | Writes remaining high-confidence year suggestions into tags and filenames, then marks them verified |
+
+**Edit** writes artist, title, and year to the tags and filename, updates the cache, and marks the song verified. **Verify** accepts the current year without changing it.
+
+**Lookup** queries MusicBrainz and OpenAI:
+
+- If both agree on the year, Coda writes the year and the OpenAI artist/title, then marks the song verified.
+- If they disagree, or only one has a year, the suggestion stays in `songs_meta.json` for review.
+- Verified songs are skipped unless the lookup is forced.
 
 ### Confidence
 
 | Value | Meaning |
 |-------|---------|
-| `verified` | You confirmed it, or MB+OpenAI agreed and auto-applied |
+| `verified` | You confirmed it, or MusicBrainz and OpenAI agreed and it was applied |
 | `high` | MusicBrainz and OpenAI agree on the year |
-| `medium` | Sources disagree, or only one source has a year |
-| `low` | Tag/filename fallback or weak match |
+| `medium` | The sources disagree, or only one source has a year |
+| `low` | Tag or filename fallback, or a weak match |
 | `missing` | No year found |
 
-Verified entries in `songs_meta.json` are never auto-overwritten by lookups (unless force). `retag_album.py` prefers verified/high meta years before MusicBrainz.
+Verified entries in `songs_meta.json` are not overwritten by later lookups unless you force them.
 
 ---
 
-## 4. Plex album retagger (`retag_album.py`)
+## Command-line tools
 
-Retags every track in `music/` as one compilation album so Plex can play them in order. Track numbers are assigned by **original release year** (oldest first). Tagging does not rename files; renaming is an optional second step.
+These are separate from the player.
 
-### Requirements
+### Curator (`curate_music.py`)
 
-- **Python 3** + **mutagen** (`pip install -r requirements.txt` in the venv above)
-- Network access for [MusicBrainz](https://musicbrainz.org/) year lookups (first run ~1 request/sec; results cached in `mb_year_cache.json`)
-
-### Usage
+Play songs one at a time in a terminal and keep or delete them. Needs **ffplay** and an interactive terminal.
 
 ```bash
-cd /path/to/music
-.venv/bin/python retag_album.py --dry-run          # preview order + year source (meta/mb/tag/missing)
-.venv/bin/python retag_album.py                    # write tags
-.venv/bin/python retag_album.py --rename --dry-run # preview renames from tags
-.venv/bin/python retag_album.py --rename           # rename files
+python3 curate_music.py
 ```
 
-Rename pattern: `001 - Survivor - Eye of the Tiger - 1982.mp3` (zero-padded track number from tags). Run **retag first**, then **`--rename`**. Rename refuses to run until tags have a unique `1…N` track sequence (use `--force` only if you know you want to override).
+| Key | Action |
+|-----|--------|
+| **k** | Keep (saved in `curate_progress.txt`, skipped next run) |
+| **d** | Delete the file and go to the next song |
+| **space** | Skip ahead 30 seconds |
+| **q** | Quit |
 
-Optional flags:
+With `"auto_skip": true` in `curate_config.json` (the default), each track is sampled: 10 seconds, skip 1 minute, 10 seconds. Set it to `false` to play the whole song. Copy `curate_config.json.example` to `curate_config.json` to change it.
 
-- `--album "..."` / `--album-artist "..."` — override defaults (`Greatest Hits of 70s and 80s` / `Various Artists`)
-- `--no-musicbrainz` — use songs_meta + embedded years only
-- `--force` — with `--rename`, allow renaming even if track numbers are not unique `1…N`
+### Volume normalizer (`normalize_volume.py`)
 
-Year resolution: `songs_meta` verified/high → MusicBrainz cache/lookup → embedded tags → missing (sorted last).
+Rewrites every `.mp3` and `.flac` in `music/` to a target LUFS (EBU R128) so playback level is consistent. Needs **ffmpeg** and **ffprobe**. Files are re-encoded in place (MP3 at 320 kbps, FLAC lossless).
 
-### Plex
+```bash
+python3 normalize_volume.py              # -14 LUFS
+python3 normalize_volume.py --dry-run
+python3 normalize_volume.py --lufs -16   # quieter, Apple-style
+```
 
-1. Point a music library at the folder that contains these files (or their parent).
-2. Turn on **Prefer local metadata** for that library (or unmatch tracks) so Plex does not rematch each song to its original album.
-3. Rescan; you should see one album under **Various Artists** with sequential track numbers.
+### Plex album retagger (`retag_album.py`)
+
+Retags every track as one compilation album, ordered by original release year, so Plex can play them in sequence. Tagging does not rename files.
+
+```bash
+.venv/bin/python retag_album.py --dry-run
+.venv/bin/python retag_album.py
+.venv/bin/python retag_album.py --rename --dry-run
+.venv/bin/python retag_album.py --rename
+```
+
+Rename pattern: `001 - Survivor - Eye of the Tiger - 1982.mp3`. Run retag first, then `--rename`. Optional: `--album`, `--album-artist`, `--no-musicbrainz`, `--force`.
+
+Year resolution: verified or high `songs_meta` → MusicBrainz cache or lookup → embedded tags → missing (sorted last).
+
+In Plex, point a library at the folder, turn on **Prefer local metadata**, and rescan.
 
 ---
 
@@ -207,27 +159,22 @@ Year resolution: `songs_meta` verified/high → MusicBrainz cache/lookup → emb
 ```
 Coda/
 ├── README.md
-├── requirements.txt         # mutagen, fastapi, uvicorn, jinja2
+├── requirements.txt
+├── webapp.py                # Player and library UI
+├── catalog.py               # SQLite artist / album / track index
+├── music_lib.py             # Tags and metadata helpers
+├── up2stream.py             # Linkplay / UP2STREAM client
+├── yamaha.py                # Yamaha RX-V673 client
+├── radio.py                 # Radio Browser search and favorites
+├── year_lookup.py           # MusicBrainz year lookup
+├── templates/ / static/     # UI
+├── deploy/                  # systemd unit and nginx sample
+├── player_config.json       # Saved speakers
+├── radio_favorites.json     # Saved stations
+├── catalog.sqlite           # Library index
+├── songs_meta.json          # Confidence and verified years
 ├── curate_music.py          # Terminal curator
-├── curate_config.json       # Optional: auto_skip on/off
-├── curate_progress.txt      # Progress (kept songs)
-├── normalize_volume.py      # Volume normalizer
-├── music_lib.py             # Shared tags / meta helpers
-├── year_lookup.py           # MusicBrainz + confidence
+├── normalize_volume.py      # Loudness normalizer
 ├── retag_album.py           # One-album retag for Plex
-├── webapp.py                # Year review UI
-├── templates/ / static/     # UI assets
-├── deploy/                  # systemd + nginx for a Debian/Ubuntu host
-├── mb_year_cache.json       # MusicBrainz year cache
-├── songs_meta.json          # Confidence / verified years
 └── music/                   # Your .mp3 and .flac files
 ```
-
----
-
-## Suggested workflow
-
-1. **(Optional)** Normalize volume: `python3 normalize_volume.py` (consider `--dry-run` first).
-2. Run Coda: `python3 curate_music.py` — keep (k) or delete (d); quit (q) anytime.
-3. Fix years in the UI: `.venv/bin/python webapp.py` → verify / correct → optional MB lookup batch.
-4. For Plex as one album: `.venv/bin/python retag_album.py --dry-run`, then `.venv/bin/python retag_album.py`, then optionally `.venv/bin/python retag_album.py --rename`.
