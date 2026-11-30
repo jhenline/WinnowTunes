@@ -15,7 +15,7 @@ sudo mkdir -p /opt/winnowtunes
 sudo chown winnow:winnow /opt/winnowtunes
 
 # as a user that can write there, or via sudo -u winnow:
-git clone https://github.com/jhenline/WinnowTunes.git /opt/winnowtunes
+git clone https://github.com/jhenline/coda.git /opt/winnowtunes
 cd /opt/winnowtunes
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt

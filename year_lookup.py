@@ -24,7 +24,7 @@ from music_lib import (
     utc_now_iso,
 )
 
-MB_USER_AGENT = "WinnowTunes/1.0 (local; year_lookup.py)"
+MB_USER_AGENT = "Coda/1.0 (local; year_lookup.py)"
 MB_RATE_LIMIT_SECS = 1.1
 
 TITLE_SUFFIX_RE = re.compile(

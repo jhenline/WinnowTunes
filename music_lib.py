@@ -1,5 +1,5 @@
 """
-Shared helpers for WinnowTunes: tags, filenames, year cache, and songs_meta.
+Shared helpers for Coda: tags, filenames, year cache, and songs_meta.
 """
 
 from __future__ import annotations

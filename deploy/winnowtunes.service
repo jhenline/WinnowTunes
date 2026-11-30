@@ -1,5 +1,5 @@
 [Unit]
-Description=WinnowTunes year-review UI (Coda)
+Description=Coda
 After=network.target
 
 [Service]

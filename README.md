@@ -1,8 +1,8 @@
-# WinnowTunes
+# Coda
 
-<img src="assets/logo.png" width="300" alt="WinnowTunes" />
+<img src="assets/logo.png" width="300" alt="Coda" />
 
-WinnowTunes helps you curate a large music folder and normalize volume across tracks. Put your `.mp3` and/or `.flac` files in a `music/` subfolder and use the curator to play, keep, or delete—then optionally normalize loudness so everything plays at a consistent level.
+Coda helps you curate a large music folder and normalize volume across tracks. Put your `.mp3` and/or `.flac` files in a `music/` subfolder and use the curator to play, keep, or delete—then optionally normalize loudness so everything plays at a consistent level.
 
 ### Why this project?
 
@@ -25,7 +25,7 @@ Use `.venv/bin/python` (or an activated venv) for `retag_album.py`. The curator 
 
 ---
 
-## 1. WinnowTunes curator (`curate_music.py`)
+## 1. Coda curator (`curate_music.py`)
 
 The main app: a terminal tool to go through songs one at a time—play, keep, or delete. Progress is saved so you can resume later.
 
@@ -73,7 +73,7 @@ You can copy `curate_config.json.example` to `curate_config.json` and edit.
 
 ### Progress: `curate_progress.txt`
 
-Lists paths of songs you’ve already kept. Those are skipped when you run WinnowTunes again. Do not edit while the app is running.
+Lists paths of songs you’ve already kept. Those are skipped when you run Coda again. Do not edit while the app is running.
 
 ---
 
@@ -205,7 +205,7 @@ Year resolution: `songs_meta` verified/high → MusicBrainz cache/lookup → emb
 ## Folder layout
 
 ```
-WinnowTunes/
+Coda/
 ├── README.md
 ├── requirements.txt         # mutagen, fastapi, uvicorn, jinja2
 ├── curate_music.py          # Terminal curator
@@ -228,6 +228,6 @@ WinnowTunes/
 ## Suggested workflow
 
 1. **(Optional)** Normalize volume: `python3 normalize_volume.py` (consider `--dry-run` first).
-2. Run WinnowTunes: `python3 curate_music.py` — keep (k) or delete (d); quit (q) anytime.
+2. Run Coda: `python3 curate_music.py` — keep (k) or delete (d); quit (q) anytime.
 3. Fix years in the UI: `.venv/bin/python webapp.py` → verify / correct → optional MB lookup batch.
 4. For Plex as one album: `.venv/bin/python retag_album.py --dry-run`, then `.venv/bin/python retag_album.py`, then optionally `.venv/bin/python retag_album.py --rename`.
