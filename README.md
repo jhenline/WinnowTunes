@@ -74,7 +74,7 @@ These live in the options menu.
 
 | Action | What it does |
 |--------|----------------|
-| **Library stats** | Artist, album, and track counts, plus year-confidence totals |
+| **Library stats** | Artist, album, and track counts, year-confidence totals, and most-played tracks and artists |
 | **Fix tags** | Shows year editing, Verify, Edit, and Lookup on each track |
 | **Lookup batch** | Asks MusicBrainz and OpenAI for the next N unverified songs (Batch size). Does not walk the whole library in one click |
 | **Fill genres** | Writes MusicBrainz genres for the next N songs. Blanks and leftover junk tags go first. No OpenAI |

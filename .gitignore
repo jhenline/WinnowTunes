@@ -21,6 +21,9 @@ library_index.json.tmp
 catalog.sqlite
 catalog.sqlite-*
 
+# Cached album art
+art/
+
 # Paths that have completed Rescan/Ingest (year+genre)
 ingested_paths.json
 ingested_paths.json.tmp

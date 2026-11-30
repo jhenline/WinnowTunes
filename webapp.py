@@ -12,6 +12,8 @@ import json
 import mimetypes
 import os
 import secrets
+import sys
+import threading
 import time
 import urllib.parse
 from typing import Any, Callable, Literal
@@ -23,16 +25,32 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
+from album_art import ensure_album_art, fill_album_art
 from combined_lookup import run_combined_lookup
 from csv_match import match_csv_rows, matches_to_csv, parse_query_rows
-from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre
-from catalog import library_facts, list_albums, list_artists, query_track_tags, sync_catalog, track_count
+from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre, suggest_album
+from catalog import (
+    album_for_track_path,
+    library_facts,
+    list_albums,
+    list_artists,
+    query_track_tags,
+    record_play,
+    mark_paths_verified,
+    set_track_verified,
+    sync_catalog,
+    top_artists,
+    top_tracks,
+    track_count,
+)
 from music_lib import (
     CONFIDENCE_ORDER,
     ROOT,
+    apply_album_track_metadata,
     apply_metadata_fix,
     apply_year_fix,
     build_song_summary,
+    collection_name,
     cache_key,
     find_duplicate_paths,
     get_library_summaries,
@@ -45,6 +63,7 @@ from music_lib import (
     resolve_path_by_id,
     save_meta,
     seed_meta_for_songs,
+    shelf_label,
     song_summary,
     utc_now_iso,
 )
@@ -96,13 +115,50 @@ if os.path.isdir(ASSETS_DIR):
 _mb = MusicBrainzClient()
 
 
+def _kick_art_fill() -> None:
+    flag = (os.environ.get("CODA_ART_FILL") or "1").strip().lower()
+    if flag in {"0", "false", "no", "off"}:
+        return
+
+    def run() -> None:
+        try:
+            sync_catalog()
+            result = fill_album_art(mb=_mb)
+            print(
+                f"  [art] found {result['found']}, missing {result['missing']}, failed {result['failed']}",
+                file=sys.stderr,
+            )
+        except Exception as exc:
+            print(f"  [art] fill failed: {exc}", file=sys.stderr)
+
+    threading.Thread(target=run, name="coda-album-art", daemon=True).start()
+
+
+_kick_art_fill()
+
+
 class SongPatch(BaseModel):
     year: int | None = Field(default=None, ge=1900, le=2100)
     artist: str | None = None
     title: str | None = None
+    album: str | None = None
+    album_artist: str | None = None
+    genre: str | None = None
     verified: bool | None = None
     notes: str | None = None
     apply_suggested: bool | None = None
+
+
+class AlbumMetadataBody(BaseModel):
+    album: str | None = None
+    album_artist: str | None = None
+    year: int | None = Field(default=None, ge=1900, le=2100)
+    genre: str | None = None
+
+
+class AlbumSuggestBody(BaseModel):
+    album: str | None = None
+    album_artist: str | None = None
 
 
 class LookupBody(BaseModel):
@@ -170,6 +226,10 @@ class RadioFavoriteBody(BaseModel):
     codec: str = ""
     country: str = ""
     hls: bool = False
+
+
+class PlayBody(BaseModel):
+    song_id: str = Field(min_length=1, max_length=64)
 
 
 class RadioPlayBody(BaseModel):
@@ -531,9 +591,9 @@ def index(request: Request):
 
 
 @app.get("/api/library/artists")
-def api_library_artists():
+def api_library_artists(unverified: bool = False):
     sync_catalog()
-    artists = list_artists()
+    artists = list_artists(unverified_only=unverified)
     return {"total": len(artists), "library_total": track_count(), "artists": artists}
 
 
@@ -544,15 +604,14 @@ def api_library_stats():
     cache = load_cache()
     counts = {"verified": 0, "high": 0, "medium": 0, "low": 0, "missing": 0}
     verified_n = 0
-    for artist, title, year in facts["rows"]:
+    for artist, title, year, verified in facts["rows"]:
         key = cache_key(artist, title)
         entry = meta.get(key, {})
-        verified = bool(entry.get("verified", False))
         confidence = entry.get("confidence")
-        if not confidence:
-            if verified:
-                confidence = "verified"
-            elif key in cache and cache[key] is not None:
+        if verified:
+            confidence = "verified"
+        elif not confidence:
+            if key in cache and cache[key] is not None:
                 confidence = "medium"
             elif year is None:
                 confidence = "missing"
@@ -569,14 +628,126 @@ def api_library_stats():
         "tracks": facts["tracks"],
         "verified": verified_n,
         "counts": counts,
+        "top_tracks": top_tracks(),
+        "top_artists": top_artists(),
     }
 
 
-@app.get("/api/library/albums")
-def api_library_albums(artist_id: int | None = None):
+@app.post("/api/plays")
+def api_record_play(body: PlayBody):
+    if not record_play(body.song_id):
+        raise HTTPException(status_code=404, detail="Song not found")
+    return {"ok": True}
+
+
+@app.get("/api/art/albums/{album_id}")
+def api_album_art(album_id: int):
+    outcome = ensure_album_art(album_id, mb=_mb)
+    path = outcome.get("path")
+    if not path:
+        raise HTTPException(404, "No artwork")
+    return FileResponse(
+        path,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
+
+
+@app.post("/api/library/art")
+def api_fill_art(
+    limit: int = Query(default=50, ge=1, le=200),
+    force: bool = False,
+):
     sync_catalog()
-    albums = list_albums(artist_id)
+    return fill_album_art(mb=_mb, limit=limit, force=force)
+
+
+@app.get("/api/library/albums")
+def api_library_albums(artist_id: int | None = None, unverified: bool = False):
+    sync_catalog()
+    albums = list_albums(artist_id, unverified_only=unverified)
     return {"total": len(albums), "library_total": track_count(), "albums": albums}
+
+
+@app.post("/api/library/albums/{album_id}/metadata")
+def api_album_metadata(album_id: int, body: AlbumMetadataBody):
+    fields = body.model_fields_set
+    album = body.album.strip() if "album" in fields and body.album is not None else None
+    album_artist = (
+        body.album_artist.strip() if "album_artist" in fields and body.album_artist is not None else None
+    )
+    if "album" in fields and not album:
+        raise HTTPException(400, "Album title cannot be blank")
+    if "album_artist" in fields and not album_artist:
+        raise HTTPException(400, "Album artist cannot be blank")
+    set_year = "year" in fields
+    set_genre = "genre" in fields
+    if not any((album, album_artist, set_year, set_genre)) and fields:
+        raise HTTPException(400, "No changes")
+
+    rows = query_track_tags(album_id=album_id)
+    if not rows:
+        raise HTTPException(404, "Album not found")
+
+    new_paths = [path for path, _tags in rows]
+    wrote = any((album, album_artist, set_year, set_genre))
+    if wrote:
+        try:
+            new_paths = []
+            for path, _tags in rows:
+                new_path = apply_album_track_metadata(
+                    path,
+                    album=album,
+                    album_artist=album_artist,
+                    year=body.year if set_year else None,
+                    set_year=set_year,
+                    genre=(body.genre or "").strip() if set_genre else None,
+                    set_genre=set_genre,
+                )
+                new_paths.append(new_path)
+        except OSError as e:
+            sync_catalog()
+            raise HTTPException(409, str(e)) from e
+    sync_catalog()
+    verified_n = mark_paths_verified(new_paths)
+    info = album_for_track_path(new_paths[-1])
+    return {"updated": len(rows) if wrote else 0, "verified": verified_n, "album": info}
+
+
+def _album_is_soundtrack(rows: list[tuple[str, dict]]) -> bool:
+    for path, _tags in rows:
+        shelf = collection_name(path)
+        if shelf and "soundtrack" in shelf_label(shelf).lower():
+            return True
+    return False
+
+
+@app.post("/api/library/albums/{album_id}/suggest")
+def api_album_suggest(album_id: int, body: AlbumSuggestBody):
+    rows = query_track_tags(album_id=album_id)
+    if not rows:
+        raise HTTPException(404, "Album not found")
+    album = (body.album or "").strip() or (rows[0][1].get("album") or "").strip()
+    if not album:
+        raise HTTPException(400, "Album title cannot be blank")
+    album_artist = (body.album_artist or "").strip()
+    result = suggest_album(
+        album,
+        album_artist,
+        soundtrack=_album_is_soundtrack(rows),
+        mb=_mb,
+    )
+    if not result.get("ok"):
+        raise HTTPException(502, "MusicBrainz request failed")
+    return {
+        "ok": True,
+        "year": result.get("year"),
+        "genre": result.get("genre"),
+        "release": result.get("release"),
+        "artist": result.get("artist"),
+        "score": result.get("score"),
+        "reason": result.get("reason"),
+    }
 
 
 @app.get("/api/songs")
@@ -594,8 +765,11 @@ def api_songs(
         pattern="^(track|year|artist|title|confidence|genre|duration|format|album)$",
     ),
     order: str = Query(default="asc", pattern="^(asc|desc)$"),
+    full: bool = False,
 ):
+    sync_catalog()
     scoped = bool((q or "").strip()) or artist_id is not None or album_id is not None or bool(confidence) or verified is not None
+    play_full = full and (artist_id is not None or album_id is not None)
     if not scoped:
         return {
             "total": 0,
@@ -609,7 +783,7 @@ def api_songs(
     if album_id is not None or artist_id is not None or (q or "").strip():
         meta = load_meta()
         cache = load_cache()
-        limit = None if album_id is not None else 500
+        limit = None if play_full or album_id is not None else 500
         rows = query_track_tags(artist_id=artist_id, album_id=album_id, q=q, limit=limit)
         songs = [build_song_summary(path, tags, meta=meta, cache=cache) for path, tags in rows]
         all_songs = songs
@@ -686,7 +860,7 @@ def api_songs(
 
     shown = songs
     truncated = False
-    if album_id is None and len(shown) > 500:
+    if not play_full and album_id is None and len(shown) > 500:
         shown = shown[:500]
         truncated = True
 
@@ -745,6 +919,10 @@ def api_patch_song(song_id: str, body: SongPatch):
         notes = body.notes
 
     names_changed = artist != summary.get("artist") or title != summary.get("title")
+    album = body.album.strip() if body.album is not None else None
+    album_artist = body.album_artist.strip() if body.album_artist is not None else None
+    genre = body.genre.strip() if body.genre is not None else None
+    shared_changed = album is not None or album_artist is not None or genre is not None
 
     # If only verifying without year/name change, still require a year when verifying
     if (
@@ -774,10 +952,12 @@ def api_patch_song(song_id: str, body: SongPatch):
         )
         meta[key] = entry
         save_meta(meta)
+        set_track_verified(path, True)
         return _public_song(song_summary(path, meta=meta))
 
-    # Year/name change (or apply suggested) writes tags + filename
-    if body.year is not None or body.apply_suggested or names_changed:
+    # Year/name change (or apply suggested) writes tags + filename.
+    # Album, album artist, and genre are tag updates on that same save.
+    if body.year is not None or body.apply_suggested or names_changed or shared_changed:
         try:
             updated = apply_metadata_fix(
                 path,
@@ -790,6 +970,9 @@ def api_patch_song(song_id: str, body: SongPatch):
                 notes=notes,
                 candidates=summary.get("candidates") or [],
                 openai=summary.get("openai"),
+                album=album,
+                album_artist=album_artist,
+                genre=genre,
             )
         except OSError as e:
             raise HTTPException(409, str(e)) from e

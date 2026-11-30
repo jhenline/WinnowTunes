@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=28" />
+  <link rel="stylesheet" href="/static/app.css?v=33" />
 </head>
 <body>
   <div class="page">
@@ -51,6 +51,7 @@
             <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, Edit, and Lookup on each track">Fix tags</button>
             <button type="button" class="btn ghost" id="btn-lookup-batch" title="Query MusicBrainz + OpenAI for the next N unverified songs (see Batch size). Does not process the whole library in one click.">Lookup batch</button>
             <button type="button" class="btn ghost" id="btn-fill-genres" title="Overwrite genre tags from MusicBrainz official genres for the next N songs (see Batch size). Prioritizes leftover junk (e.g. A Cappella) and blanks first. Free — no OpenAI.">Fill genres</button>
+            <button type="button" class="btn ghost" id="btn-fetch-art" title="Save album art for albums that do not have it yet, and write folder.jpg beside each album.">Fetch art</button>
             <button type="button" class="btn ghost" id="btn-rescan" title="Ingest files not yet processed (year lookup + genre). Works even if they already appear in the table from a refresh.">Rescan / Ingest</button>
             <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
             <input type="file" id="match-csv-input" accept=".csv,text/csv" hidden />
@@ -106,6 +107,7 @@
           <span>Filter</span>
           <select id="confidence">
             <option value="" selected>All</option>
+            <option value="unverified">Not verified</option>
             <option value="needs_review">Needs review</option>
             <option value="verified">Verified</option>
             <option value="high">High</option>
@@ -168,11 +170,15 @@
         <button type="button" class="lookup-result-dismiss" id="lookup-result-dismiss" title="Dismiss" aria-label="Dismiss">×</button>
       </div>
 
-      <p class="library-crumb" id="library-crumb"></p>
+      <div class="library-head">
+        <p class="library-crumb" id="library-crumb"></p>
+        <button type="button" class="btn tiny" id="btn-edit-album" hidden>Edit album</button>
+      </div>
       <section class="table-wrap">
         <table class="songs" id="songs-table">
           <thead>
             <tr>
+              <th data-col="art" aria-label="Cover"></th>
               <th data-col="track">#</th>
               <th data-col="artist">Artist</th>
               <th data-col="title">Title</th>
@@ -187,7 +193,7 @@
             </tr>
           </thead>
           <tbody id="songs-body">
-            <tr><td colspan="10" class="empty">Loading songs…</td></tr>
+            <tr><td colspan="11" class="empty">Loading songs…</td></tr>
           </tbody>
         </table>
       </section>
@@ -237,7 +243,7 @@
         <p>Then open Radio or Local music.</p>
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
         <p>Local music: search, filter, and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
-        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities also cover library stats and the lookup, genre, rescan, and CSV tools.</p>
+        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities also cover library stats and the lookup, genre, album art, rescan, and CSV tools.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
@@ -245,12 +251,49 @@
     </form>
   </dialog>
 
-  <dialog id="stats-dialog">
+  <dialog id="stats-dialog" class="stats-dialog">
     <form method="dialog">
       <h2>Library stats</h2>
-      <div class="hero-stats" id="stats" aria-live="polite"></div>
+      <div id="stats" aria-live="polite"></div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="album-edit-dialog">
+    <form method="dialog" id="album-edit-form">
+      <h2>Edit album</h2>
+      <p class="dialog-song" id="album-edit-label"></p>
+      <label class="field">
+        <span>Album</span>
+        <input type="text" id="album-edit-title" required />
+      </label>
+      <label class="field">
+        <span>Album artist</span>
+        <input type="text" id="album-edit-artist" />
+      </label>
+      <label class="field">
+        <span>Year</span>
+        <input type="number" id="album-edit-year" min="1900" max="2100" placeholder="Leave blank to keep each track" />
+      </label>
+      <label class="field">
+        <span>Genre</span>
+        <input type="text" id="album-edit-genre" placeholder="Leave blank to keep each track" />
+      </label>
+      <div class="album-suggest">
+        <button type="button" class="btn ghost" id="album-suggest">Suggest from MusicBrainz</button>
+        <p class="dialog-song" id="album-suggest-result" hidden></p>
+        <div class="album-suggest-actions" id="album-suggest-actions" hidden>
+          <button type="button" class="btn tiny" id="album-use-year" hidden>Use year</button>
+          <button type="button" class="btn tiny" id="album-use-genre" hidden>Use genre</button>
+        </div>
+      </div>
+      <p class="dialog-song" id="album-edit-hint">A blank year or genre is left as it is on each track.</p>
+      <p class="dialog-song" id="album-edit-shelf" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="album-edit-cancel">Cancel</button>
+        <button type="submit" class="btn primary">Save &amp; verify</button>
       </div>
     </form>
   </dialog>
@@ -268,8 +311,20 @@
         <input type="text" id="edit-title" required />
       </label>
       <label class="field">
+        <span>Album</span>
+        <input type="text" id="edit-album" />
+      </label>
+      <label class="field">
+        <span>Album artist</span>
+        <input type="text" id="edit-album-artist" />
+      </label>
+      <label class="field">
         <span>Year</span>
         <input type="number" id="edit-year" min="1900" max="2100" required />
+      </label>
+      <label class="field">
+        <span>Genre</span>
+        <input type="text" id="edit-genre" />
       </label>
       <label class="field">
         <span>Notes</span>
@@ -283,6 +338,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=30"></script>
+  <script src="/static/app.js?v=39"></script>
 </body>
 </html>

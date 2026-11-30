@@ -10,8 +10,23 @@ import os
 import re
 import sqlite3
 import threading
+from datetime import datetime, timezone
 
-from music_lib import MUSIC_DIR, ROOT, get_songs, parse_track_number, parse_year, read_tags, song_id_for_path
+from music_lib import (
+    MUSIC_DIR,
+    ROOT,
+    cache_key,
+    collection_name,
+    get_songs,
+    load_meta,
+    parse_track_number,
+    parse_year,
+    read_tags,
+    save_meta,
+    shelf_label,
+    song_id_for_path,
+    utc_now_iso,
+)
 
 DB_FILE = os.path.join(ROOT, "catalog.sqlite")
 _lock = threading.Lock()
@@ -37,6 +52,7 @@ CREATE TABLE IF NOT EXISTS albums (
     title TEXT NOT NULL,
     title_key TEXT NOT NULL,
     album_artist_id INTEGER REFERENCES artists(id),
+    credit TEXT,
     UNIQUE (album_artist_id, title_key)
 );
 
@@ -53,7 +69,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     format TEXT,
     bitrate_kbps INTEGER,
     mtime_ns INTEGER,
-    size INTEGER
+    size INTEGER,
+    verified INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS track_genres (
@@ -66,6 +83,14 @@ CREATE TABLE IF NOT EXISTS track_genres (
 CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist_id);
 CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album_id);
 CREATE INDEX IF NOT EXISTS idx_albums_artist ON albums(album_artist_id);
+
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY,
+    track_id TEXT NOT NULL,
+    played_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_plays_track ON plays(track_id);
 """
 
 
@@ -97,6 +122,119 @@ def connect() -> sqlite3.Connection:
 
 def ensure_schema(con: sqlite3.Connection) -> None:
     con.executescript(_SCHEMA)
+    columns = {row["name"] for row in con.execute("PRAGMA table_info(albums)")}
+    if "credit" not in columns:
+        con.execute("ALTER TABLE albums ADD COLUMN credit TEXT")
+    if "cover" not in columns:
+        con.execute("ALTER TABLE albums ADD COLUMN cover TEXT")
+    track_columns = {row["name"] for row in con.execute("PRAGMA table_info(tracks)")}
+    if "verified" not in track_columns:
+        con.execute("ALTER TABLE tracks ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+        _backfill_verified(con)
+
+
+def _backfill_verified(con: sqlite3.Connection) -> None:
+    """Copy verified flags from songs_meta onto tracks with the same artist and title."""
+    meta = load_meta()
+    keys: set[str] = set()
+    for key, entry in meta.items():
+        if not isinstance(entry, dict) or not entry.get("verified"):
+            continue
+        keys.add(str(key))
+        artist = entry.get("artist") or ""
+        title = entry.get("title") or ""
+        if artist or title:
+            keys.add(cache_key(str(artist), str(title)))
+    if not keys:
+        return
+    rows = con.execute(
+        """
+        SELECT t.id, t.verified, COALESCE(a.name, '') AS artist, COALESCE(t.title, '') AS title
+        FROM tracks t
+        LEFT JOIN artists a ON a.id = t.artist_id
+        """
+    ).fetchall()
+    ids = [
+        row["id"]
+        for row in rows
+        if not row["verified"] and cache_key(row["artist"], row["title"]) in keys
+    ]
+    if ids:
+        con.executemany("UPDATE tracks SET verified = 1 WHERE id = ?", [(track_id,) for track_id in ids])
+
+
+def set_track_verified(path: str, verified: bool) -> bool:
+    """Set the verified flag on one catalog row. A missing row is left alone."""
+    abs_path = os.path.abspath(path)
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            cur = con.execute(
+                "UPDATE tracks SET verified = ? WHERE path = ?",
+                (1 if verified else 0, abs_path),
+            )
+            con.commit()
+            return cur.rowcount > 0
+        finally:
+            con.close()
+
+
+def mark_paths_verified(paths: list[str]) -> int:
+    """Mark catalog tracks that have a year as verified, and mirror that into songs_meta.
+
+    Tracks with no year are left unverified. Returns how many tracks were marked.
+    """
+    abs_paths = [os.path.abspath(path) for path in paths if path]
+    if not abs_paths:
+        return 0
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            found = []
+            for path in abs_paths:
+                row = con.execute(
+                    """
+                    SELECT t.path, t.year, COALESCE(a.name, '') AS artist, COALESCE(t.title, '') AS title
+                    FROM tracks t
+                    LEFT JOIN artists a ON a.id = t.artist_id
+                    WHERE t.path = ?
+                    """,
+                    (path,),
+                ).fetchone()
+                if row and row["year"] is not None:
+                    found.append(row)
+            if not found:
+                return 0
+            con.executemany(
+                "UPDATE tracks SET verified = 1 WHERE path = ?",
+                [(row["path"],) for row in found],
+            )
+            con.commit()
+        finally:
+            con.close()
+    meta = load_meta()
+    now = utc_now_iso()
+    for row in found:
+        key = cache_key(row["artist"], row["title"])
+        entry = dict(meta.get(key) or {})
+        entry.update(
+            {
+                "artist": row["artist"],
+                "title": row["title"],
+                "year": row["year"],
+                "verified": True,
+                "confidence": "verified",
+                "source": "user",
+                "updated_at": now,
+            }
+        )
+        entry.setdefault("notes", "")
+        entry.setdefault("candidates", [])
+        meta[key] = entry
+    save_meta(meta)
+    return len(found)
 
 
 def _artist_id(con: sqlite3.Connection, name: str | None) -> int | None:
@@ -120,7 +258,14 @@ def _genre_id(con: sqlite3.Connection, name: str) -> int:
     return int(cur.lastrowid)
 
 
-def _album_id(con: sqlite3.Connection, title: str | None, album_artist_id: int | None) -> int | None:
+def _album_id(
+    con: sqlite3.Connection,
+    title: str | None,
+    album_artist_id: int | None,
+    credit: str | None = None,
+    *,
+    set_credit: bool = False,
+) -> int | None:
     cleaned = " ".join((title or "").split())
     if not cleaned:
         return None
@@ -130,18 +275,27 @@ def _album_id(con: sqlite3.Connection, title: str | None, album_artist_id: int |
         (album_artist_id, key),
     ).fetchone()
     if row:
-        return int(row["id"])
+        album_id = int(row["id"])
+        if set_credit:
+            con.execute("UPDATE albums SET credit = ? WHERE id = ?", (credit, album_id))
+        return album_id
     cur = con.execute(
-        "INSERT INTO albums (title, title_key, album_artist_id) VALUES (?, ?, ?)",
-        (cleaned, key, album_artist_id),
+        "INSERT INTO albums (title, title_key, album_artist_id, credit) VALUES (?, ?, ?, ?)",
+        (cleaned, key, album_artist_id, credit if set_credit else None),
     )
     return int(cur.lastrowid)
 
 
 def _upsert_track(con: sqlite3.Connection, path: str, tags: dict, mtime_ns: int, size: int) -> None:
     artist_id = _artist_id(con, tags.get("artist"))
-    album_artist_id = _artist_id(con, tags.get("albumartist")) if tags.get("album") else None
-    album_id = _album_id(con, tags.get("album"), album_artist_id)
+    shelf = (tags.get("collection") or "").strip()
+    credit = (tags.get("albumartist") or "").strip()
+    if tags.get("album") and shelf:
+        album_artist_id = _artist_id(con, shelf_label(shelf))
+        album_id = _album_id(con, tags.get("album"), album_artist_id, credit, set_credit=True)
+    else:
+        album_artist_id = _artist_id(con, credit) if tags.get("album") and credit else None
+        album_id = _album_id(con, tags.get("album"), album_artist_id)
     track_id = song_id_for_path(path)
     year = parse_year(tags.get("originalyear")) or parse_year(tags.get("date"))
     con.execute(
@@ -223,19 +377,29 @@ def sync_catalog(*, force: bool = False) -> None:
         try:
             ensure_schema(con)
             existing = {
-                row["path"]: (row["mtime_ns"], row["size"])
-                for row in con.execute("SELECT path, mtime_ns, size FROM tracks")
+                row["path"]: (row["mtime_ns"], row["size"], row["album_artist"])
+                for row in con.execute(
+                    """
+                    SELECT t.path, t.mtime_ns, t.size, aa.name AS album_artist
+                    FROM tracks t
+                    LEFT JOIN albums al ON al.id = t.album_id
+                    LEFT JOIN artists aa ON aa.id = al.album_artist_id
+                    """
+                )
             }
             present = set(paths)
             con.execute("BEGIN")
             for path in paths:
                 st = os.stat(path)
                 prev = existing.get(path)
+                shelf = collection_name(path)
+                expected = shelf_label(shelf) if shelf else None
                 if (
                     not force
                     and prev is not None
                     and prev[0] == st.st_mtime_ns
                     and prev[1] == st.st_size
+                    and (not shelf or prev[2] == expected)
                 ):
                     continue
                 _upsert_track(con, path, read_tags(path), st.st_mtime_ns, st.st_size)
@@ -243,10 +407,40 @@ def sync_catalog(*, force: bool = False) -> None:
                 if path not in present:
                     con.execute("DELETE FROM tracks WHERE path = ?", (path,))
             _delete_orphans(con)
+            _backfill_verified(con)
             con.commit()
         except Exception:
             con.rollback()
             raise
+        finally:
+            con.close()
+
+
+def album_for_track_path(path: str) -> dict | None:
+    """Album id, title, and album artist currently indexed for a file."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            row = con.execute(
+                """
+                SELECT al.id AS album_id, al.title AS album,
+                       aa.id AS album_artist_id, aa.name AS album_artist
+                FROM tracks t
+                LEFT JOIN albums al ON al.id = t.album_id
+                LEFT JOIN artists aa ON aa.id = al.album_artist_id
+                WHERE t.path = ?
+                """,
+                (os.path.abspath(path),),
+            ).fetchone()
+            if not row or row["album_id"] is None:
+                return None
+            return {
+                "id": int(row["album_id"]),
+                "title": row["album"] or "",
+                "artist_id": row["album_artist_id"],
+                "artist": row["album_artist"] or "",
+            }
         finally:
             con.close()
 
@@ -283,7 +477,8 @@ def library_facts() -> dict:
                 """
                 SELECT COALESCE(a.name, '') AS artist,
                        COALESCE(t.title, '') AS title,
-                       t.year
+                       t.year,
+                       t.verified
                 FROM tracks t
                 LEFT JOIN artists a ON a.id = t.artist_id
                 """
@@ -292,8 +487,105 @@ def library_facts() -> dict:
                 "artists": int(artists),
                 "albums": int(albums),
                 "tracks": len(rows),
-                "rows": [(row["artist"], row["title"], row["year"]) for row in rows],
+                "rows": [
+                    (row["artist"], row["title"], row["year"], bool(row["verified"]))
+                    for row in rows
+                ],
             }
+        finally:
+            con.close()
+
+
+def _played_at() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+
+
+def record_play(track_id: str) -> bool:
+    """Record one start of a track that is still in the catalog.
+
+    Returns False when the id is missing. Plays are not tied with a foreign
+    key, so a later rescan can drop the track without failing on this table.
+    """
+    track_id = (track_id or "").strip()
+    if not track_id:
+        return False
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            row = con.execute("SELECT 1 FROM tracks WHERE id = ?", (track_id,)).fetchone()
+            if not row:
+                return False
+            con.execute(
+                "INSERT INTO plays (track_id, played_at) VALUES (?, ?)",
+                (track_id, _played_at()),
+            )
+            con.commit()
+            return True
+        finally:
+            con.close()
+
+
+def _rank_limit(limit: int) -> int:
+    return max(1, min(int(limit), 100))
+
+
+def top_tracks(limit: int = 20) -> list[dict]:
+    """Tracks ordered by how many times playback has started."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            rows = con.execute(
+                """
+                SELECT t.id,
+                       t.title,
+                       COALESCE(a.name, '') AS artist,
+                       COUNT(*) AS plays
+                FROM plays p
+                JOIN tracks t ON t.id = p.track_id
+                LEFT JOIN artists a ON a.id = t.artist_id
+                GROUP BY t.id
+                ORDER BY plays DESC, t.title COLLATE NOCASE, t.id
+                LIMIT ?
+                """,
+                (_rank_limit(limit),),
+            ).fetchall()
+            return [
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "artist": row["artist"],
+                    "plays": int(row["plays"]),
+                }
+                for row in rows
+            ]
+        finally:
+            con.close()
+
+
+def top_artists(limit: int = 20) -> list[dict]:
+    """Artists ordered by plays of their current tracks."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            rows = con.execute(
+                """
+                SELECT a.id, a.name, COUNT(*) AS plays
+                FROM plays p
+                JOIN tracks t ON t.id = p.track_id
+                JOIN artists a ON a.id = t.artist_id
+                GROUP BY a.id
+                ORDER BY plays DESC, a.name COLLATE NOCASE, a.id
+                LIMIT ?
+                """,
+                (_rank_limit(limit),),
+            ).fetchall()
+            return [
+                {"id": int(row["id"]), "name": row["name"], "plays": int(row["plays"])}
+                for row in rows
+            ]
         finally:
             con.close()
 
@@ -309,35 +601,52 @@ def track_count() -> int:
             con.close()
 
 
-def list_artists() -> list[dict]:
+def list_artists(*, unverified_only: bool = False) -> list[dict]:
     with _lock:
         con = connect()
         try:
             ensure_schema(con)
-            rows = con.execute(
-                """
+            sql = """
                 SELECT a.id, a.name,
                     (SELECT COUNT(*) FROM albums al WHERE al.album_artist_id = a.id) AS album_count,
                     (
                         SELECT COUNT(*) FROM tracks t
                         LEFT JOIN albums al ON al.id = t.album_id
                         WHERE t.artist_id = a.id OR al.album_artist_id = a.id
-                    ) AS track_count
+                    ) AS track_count,
+                    (
+                        SELECT COUNT(*) FROM tracks t
+                        LEFT JOIN albums al ON al.id = t.album_id
+                        WHERE (t.artist_id = a.id OR al.album_artist_id = a.id)
+                          AND t.verified = 0
+                    ) AS unverified_count
                 FROM artists a
-                WHERE EXISTS (SELECT 1 FROM albums al WHERE al.album_artist_id = a.id)
-                   OR EXISTS (
+                WHERE (
+                    EXISTS (SELECT 1 FROM albums al WHERE al.album_artist_id = a.id)
+                    OR EXISTS (
                         SELECT 1 FROM tracks t
                         WHERE t.artist_id = a.id AND t.album_id IS NULL
+                    )
+                )
+            """
+            if unverified_only:
+                sql += """
+                   AND EXISTS (
+                        SELECT 1 FROM tracks t
+                        LEFT JOIN albums al ON al.id = t.album_id
+                        WHERE (t.artist_id = a.id OR al.album_artist_id = a.id)
+                          AND t.verified = 0
                    )
-                ORDER BY a.name_key
                 """
-            ).fetchall()
+            sql += " ORDER BY a.name_key"
+            rows = con.execute(sql).fetchall()
             return [
                 {
                     "id": row["id"],
                     "name": row["name"],
                     "album_count": row["album_count"],
                     "track_count": row["track_count"],
+                    "unverified_count": row["unverified_count"],
                 }
                 for row in rows
             ]
@@ -345,21 +654,29 @@ def list_artists() -> list[dict]:
             con.close()
 
 
-def list_albums(artist_id: int | None = None) -> list[dict]:
+def list_albums(artist_id: int | None = None, *, unverified_only: bool = False) -> list[dict]:
     with _lock:
         con = connect()
         try:
             ensure_schema(con)
             sql = """
-                SELECT al.id, al.title, al.album_artist_id, a.name AS artist,
-                    (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count
+                SELECT al.id, al.title, al.album_artist_id, al.cover, a.name AS artist,
+                    (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id) AS track_count,
+                    (SELECT COUNT(*) FROM tracks t WHERE t.album_id = al.id AND t.verified = 0) AS unverified_count
                 FROM albums al
                 LEFT JOIN artists a ON a.id = al.album_artist_id
             """
-            params: tuple = ()
+            clauses: list[str] = []
+            params: list = []
             if artist_id is not None:
-                sql += " WHERE al.album_artist_id = ?"
-                params = (artist_id,)
+                clauses.append("al.album_artist_id = ?")
+                params.append(artist_id)
+            if unverified_only:
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.verified = 0)"
+                )
+            if clauses:
+                sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY a.name_key, al.title_key"
             rows = con.execute(sql, params).fetchall()
             return [
@@ -369,9 +686,70 @@ def list_albums(artist_id: int | None = None) -> list[dict]:
                     "artist_id": row["album_artist_id"],
                     "artist": row["artist"] or "",
                     "track_count": row["track_count"],
+                    "unverified_count": row["unverified_count"],
+                    "cover": row["cover"],
                 }
                 for row in rows
             ]
+        finally:
+            con.close()
+
+
+def album_art_jobs(album_id: int | None = None, *, force: bool = False) -> list[dict]:
+    """Albums that still need artwork, with the track paths to inspect.
+
+    force includes albums already marked missing. Albums that already have
+    art are left out unless a specific album id is requested.
+    """
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            sql = """
+                SELECT al.id, al.title, al.cover, aa.name AS artist, t.path
+                FROM albums al
+                LEFT JOIN artists aa ON aa.id = al.album_artist_id
+                JOIN tracks t ON t.album_id = al.id
+            """
+            params: list = []
+            where: list[str] = []
+            if album_id is not None:
+                where.append("al.id = ?")
+                params.append(album_id)
+            elif force:
+                where.append("(al.cover IS NULL OR al.cover = 'missing')")
+            else:
+                where.append("al.cover IS NULL")
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            sql += " ORDER BY al.id, t.disc, t.track_num, t.title"
+            rows = con.execute(sql, params).fetchall()
+        finally:
+            con.close()
+    grouped: dict[int, dict] = {}
+    for row in rows:
+        item = grouped.get(row["id"])
+        if item is None:
+            item = {
+                "id": row["id"],
+                "title": row["title"] or "",
+                "artist": row["artist"] or "",
+                "cover": row["cover"],
+                "paths": [],
+            }
+            grouped[row["id"]] = item
+        item["paths"].append(row["path"])
+    return list(grouped.values())
+
+
+def set_album_cover(album_id: int, status: str | None) -> None:
+    """Record present, missing, or not-yet-tried (NULL) for one album."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            con.execute("UPDATE albums SET cover = ? WHERE id = ?", (status, album_id))
+            con.commit()
         finally:
             con.close()
 
@@ -396,6 +774,8 @@ def _row_tags(row: sqlite3.Row, genre: str) -> dict:
         "title": row["title"] or "",
         "album": row["album"] or "",
         "albumartist": row["album_artist"] or "",
+        "album_artist_credit": row["album_artist_credit"] or "",
+        "collection": (row["album_artist"] or "") if row["album_artist_credit"] is not None else "",
         "discnumber": str(row["disc"]) if row["disc"] else None,
         "tracknumber": str(row["track_num"]) if row["track_num"] else None,
         "date": str(row["year"]) if row["year"] else None,
@@ -404,12 +784,18 @@ def _row_tags(row: sqlite3.Row, genre: str) -> dict:
         "duration_secs": row["duration_secs"],
         "format": row["format"],
         "bitrate_kbps": row["bitrate_kbps"],
+        "album_id": row["album_id"],
+        "album_artist_id": row["album_artist_id"],
+        "cover": row["cover"],
+        "verified": bool(row["verified"]),
     }
 
 
 _TRACK_SQL = """
 SELECT t.id, t.path, t.title, t.disc, t.track_num, t.year, t.duration_secs, t.format, t.bitrate_kbps,
-       ar.name AS artist, al.title AS album, aa.name AS album_artist
+       t.verified,
+       ar.name AS artist, al.id AS album_id, al.title AS album, al.cover AS cover,
+       al.album_artist_id, aa.name AS album_artist, al.credit AS album_artist_credit
 FROM tracks t
 LEFT JOIN artists ar ON ar.id = t.artist_id
 LEFT JOIN albums al ON al.id = t.album_id

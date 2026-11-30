@@ -89,6 +89,28 @@ def folder_hints(path: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+_COLLECTION_DIR_RE = re.compile(r"^\d+\s+-\s+")
+
+
+def collection_name(path: str) -> str | None:
+    """Folder name of a numbered shelf such as '01 - Soundtracks'.
+
+    Artist/Album folders are not shelves. A track anywhere under a top-level
+    'NN - Name' directory belongs to that shelf. The folder is not the album credit.
+    """
+    rel = os.path.relpath(os.path.abspath(path), MUSIC_DIR)
+    parts = rel.split(os.sep)
+    if len(parts) < 3 or not _COLLECTION_DIR_RE.match(parts[0]):
+        return None
+    return parts[0]
+
+
+def shelf_label(name: str) -> str:
+    """'01 - Soundtracks' -> 'Soundtracks'."""
+    stripped = _COLLECTION_DIR_RE.sub("", name or "", count=1).strip()
+    return stripped or (name or "").strip()
+
+
 def load_cache() -> dict:
     if not os.path.isfile(CACHE_FILE):
         return {}
@@ -290,7 +312,9 @@ def read_tags(path: str) -> dict:
 
     folder_artist, folder_album = folder_hints(path)
     album = album or folder_album
-    albumartist = albumartist or folder_artist or (artist if album else None)
+    shelf = collection_name(path)
+    if not shelf:
+        albumartist = albumartist or folder_artist or (artist if album else None)
 
     info = read_audio_info(path)
     return {
@@ -298,6 +322,7 @@ def read_tags(path: str) -> dict:
         "title": title,
         "album": album or "",
         "albumartist": albumartist or "",
+        "collection": shelf or "",
         "discnumber": discnumber,
         "originalyear": originalyear,
         "date": date,
@@ -649,6 +674,76 @@ def rename_metadata_filename(
     return new_path
 
 
+def write_album_tags(
+    path: str,
+    *,
+    album: str | None = None,
+    album_artist: str | None = None,
+) -> None:
+    """Update album and album-artist tags. None leaves a field unchanged. Blank clears it."""
+    ext = os.path.splitext(path)[1].lower()
+
+    def _assign(audio, key: str, value: str | None, *, listed: bool) -> None:
+        if value is None:
+            return
+        cleaned = value.strip()
+        if cleaned:
+            audio[key] = [cleaned] if listed else cleaned
+        elif key in audio:
+            del audio[key]
+
+    if ext == ".mp3":
+        try:
+            audio = EasyID3(path)
+        except ID3NoHeaderError:
+            audio = EasyID3()
+            audio.save(path)
+            audio = EasyID3(path)
+        _assign(audio, "album", album, listed=False)
+        _assign(audio, "albumartist", album_artist, listed=False)
+        audio.save(path)
+    elif ext == ".flac":
+        audio = FLAC(path)
+        _assign(audio, "album", album, listed=True)
+        _assign(audio, "albumartist", album_artist, listed=True)
+        audio.save()
+    else:
+        raise ValueError(f"unsupported extension: {ext}")
+
+
+def apply_album_track_metadata(
+    path: str,
+    *,
+    album: str | None = None,
+    album_artist: str | None = None,
+    year: int | None = None,
+    set_year: bool = False,
+    genre: str | None = None,
+    set_genre: bool = False,
+) -> str:
+    """Write shared album fields on one file without changing its track artist or title.
+
+    A file already named 'NNN - Artist - Title - Year' gets that year updated in the
+    filename. Any other filename is left alone.
+    """
+    if album is not None or album_artist is not None:
+        write_album_tags(path, album=album, album_artist=album_artist)
+    if set_year:
+        write_year_tags(path, year)
+        parsed = parse_renamed_filename(path)
+        if parsed:
+            path = rename_metadata_filename(
+                path,
+                track_num=parsed["track_num"],
+                artist=parsed["artist"],
+                title=parsed["title"],
+                year=year,
+            )
+    if set_genre:
+        write_genre_tag(path, genre or "")
+    return path
+
+
 def write_basic_tags(
     path: str,
     *,
@@ -725,6 +820,9 @@ def apply_metadata_fix(
     notes: str | None = None,
     candidates: list | None = None,
     openai: dict | None = None,
+    album: str | None = None,
+    album_artist: str | None = None,
+    genre: str | None = None,
 ) -> dict:
     """
     Write artist/title/year to tags + filename + mb cache + songs_meta.
@@ -749,6 +847,10 @@ def apply_metadata_fix(
         title=title,
         year=year,
     )
+    if album is not None or album_artist is not None:
+        write_album_tags(new_path, album=album, album_artist=album_artist)
+    if genre is not None:
+        write_genre_tag(new_path, genre)
 
     cache = load_cache()
     cache[new_key] = year
@@ -791,6 +893,11 @@ def apply_metadata_fix(
         del meta[old_key]
     meta[new_key] = entry
     save_meta(meta)
+
+    from catalog import set_track_verified, sync_catalog
+
+    sync_catalog()
+    set_track_verified(new_path, bool(verified) and year is not None)
 
     return refresh_library_cache_entry(
         new_path, meta=meta, cache=cache, old_path=path if path != new_path else None
@@ -888,6 +995,31 @@ def write_tags(
         raise ValueError(f"unsupported extension: {ext}")
 
 
+def _summary_collection(tags: dict) -> str:
+    raw = (tags.get("collection") or "").strip()
+    if not raw:
+        return ""
+    if _COLLECTION_DIR_RE.match(raw):
+        return shelf_label(raw)
+    return raw
+
+
+def _summary_album_credit(tags: dict) -> str:
+    raw = (tags.get("collection") or "").strip()
+    if raw and _COLLECTION_DIR_RE.match(raw):
+        return tags.get("albumartist") or ""
+    if raw:
+        return tags.get("album_artist_credit") or ""
+    return ""
+
+
+def _summary_album_artist(tags: dict) -> str:
+    collection = _summary_collection(tags)
+    if collection:
+        return collection
+    return tags.get("albumartist") or ""
+
+
 def build_song_summary(
     path: str,
     tags: dict,
@@ -915,11 +1047,16 @@ def build_song_summary(
 
     confidence = entry.get("confidence")
     source = entry.get("source")
-    verified = bool(entry.get("verified", False))
-    if not confidence:
-        if verified:
-            confidence = "verified"
-        elif key in cache and cache[key] is not None:
+    meta_verified = bool(entry.get("verified", False))
+    if "verified" in tags:
+        verified = bool(tags.get("verified")) or meta_verified
+    else:
+        verified = meta_verified
+    if verified:
+        confidence = "verified"
+        source = source or "user"
+    elif confidence == "verified" or not confidence:
+        if key in cache and cache[key] is not None:
             confidence = "medium"
             source = source or "mb"
         elif year is None:
@@ -941,7 +1078,12 @@ def build_song_summary(
         "artist": artist,
         "title": title,
         "album": tags.get("album") or "",
-        "album_artist": tags.get("albumartist") or "",
+        "album_id": tags.get("album_id"),
+        "cover": tags.get("cover"),
+        "album_artist": _summary_album_artist(tags),
+        "album_artist_credit": _summary_album_credit(tags),
+        "collection": _summary_collection(tags),
+        "album_artist_id": tags.get("album_artist_id"),
         "disc": parse_track_number(tags.get("discnumber")),
         "year": year,
         "track_num": track_num,

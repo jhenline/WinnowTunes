@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -96,13 +97,24 @@ def artist_query_variants(artist: str) -> list[str]:
 class MusicBrainzClient:
     def __init__(self):
         self._last_request = 0.0
+        self._request_lock = threading.Lock()
 
     def _throttle(self):
         elapsed = time.monotonic() - self._last_request
         if elapsed < MB_RATE_LIMIT_SECS:
             time.sleep(MB_RATE_LIMIT_SECS - elapsed)
 
+    def pace(self) -> None:
+        """Reserve the next slot in the shared one-request-per-second budget."""
+        with self._request_lock:
+            self._throttle()
+            self._last_request = time.monotonic()
+
     def _get_json(self, url: str, retries: int = 5) -> dict | None:
+        with self._request_lock:
+            return self._request_json(url, retries)
+
+    def _request_json(self, url: str, retries: int = 5) -> dict | None:
         req = urllib.request.Request(
             url,
             headers={"User-Agent": MB_USER_AGENT, "Accept": "application/json"},

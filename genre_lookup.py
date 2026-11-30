@@ -15,6 +15,7 @@ import urllib.parse
 from music_lib import (
     ROOT,
     apply_genre,
+    parse_year,
     read_tags,
     song_summary,
 )
@@ -32,6 +33,9 @@ _SUSPICIOUS_GENRE_RE = re.compile(
     r"a\s*capp?ella|2008\s+universal\s+fire\s+victim",
     re.IGNORECASE,
 )
+_LUCENE_SPECIAL = re.compile(r"""[+\-!(){}\[\]^"~*?:\\/|&]""")
+_SKIP_SECONDARY = {"live", "demo", "dj-mix", "bootleg", "audiobook", "interview"}
+_ALBUM_PRIMARY = {"album", "ep", "single", "broadcast", "other"}
 
 
 def is_suspicious_genre(genre: str | None) -> bool:
@@ -373,4 +377,193 @@ def fill_genre_for_path(
         "genre": genre,
         "source": result.get("source"),
         "song": song,
+    }
+
+
+def _lucene_phrase(text: str) -> str:
+    cleaned = _LUCENE_SPECIAL.sub(" ", normalize_mb_text(text or ""))
+    return " ".join(cleaned.split())
+
+
+def _release_group_artist(rg: dict) -> str:
+    parts: list[str] = []
+    for credit in rg.get("artist-credit") or []:
+        if not isinstance(credit, dict):
+            continue
+        name = (credit.get("name") or (credit.get("artist") or {}).get("name") or "").strip()
+        join = credit.get("joinphrase")
+        if name:
+            parts.append(name)
+        if join:
+            parts.append(join)
+        elif name:
+            parts.append(" ")
+    return "".join(parts).strip()
+
+
+def _secondary_types(rg: dict) -> set[str]:
+    return {str(item).lower() for item in (rg.get("secondary-types") or [])}
+
+
+def _acceptable_release_group(rg: dict) -> bool:
+    if int(rg.get("score") or 0) < 80:
+        return False
+    secondary = _secondary_types(rg)
+    if secondary & _SKIP_SECONDARY:
+        return False
+    primary = (rg.get("primary-type") or "").lower()
+    if primary and primary not in _ALBUM_PRIMARY:
+        return False
+    return True
+
+
+def _rank_release_group(rg: dict, *, soundtrack: bool) -> tuple:
+    secondary = _secondary_types(rg)
+    primary = (rg.get("primary-type") or "").lower()
+    is_soundtrack = "soundtrack" in secondary
+    return (
+        1 if soundtrack and is_soundtrack else 0,
+        1 if rg.get("_constrained") else 0,
+        1 if primary == "album" else 0,
+        0 if "compilation" in secondary and not is_soundtrack else 1,
+        int(rg.get("score") or 0),
+    )
+
+
+def _has_preferred(groups: list[dict], soundtrack: bool) -> bool:
+    acceptable = [rg for rg in groups if _acceptable_release_group(rg)]
+    if not acceptable:
+        return False
+    if not soundtrack:
+        return True
+    return any("soundtrack" in _secondary_types(rg) for rg in acceptable)
+
+
+def _fetch_release_groups(mb: MusicBrainzClient, query: str) -> list | None:
+    params = urllib.parse.urlencode({"query": query, "fmt": "json", "limit": "25"})
+    url = f"https://musicbrainz.org/ws/2/release-group/?{params}"
+    data = mb._get_json(url)
+    if data is None:
+        return None
+    groups = data.get("release-groups")
+    return groups if isinstance(groups, list) else []
+
+
+def _search_album_groups(
+    mb: MusicBrainzClient,
+    album: str,
+    album_artist: str,
+    *,
+    soundtrack: bool,
+) -> tuple[list[dict], bool]:
+    title = _lucene_phrase(album)
+    if not title:
+        return [], True
+    artist_phrases: list[str] = []
+    seen_artist: set[str] = set()
+    for variant in artist_query_variants(album_artist):
+        phrase = _lucene_phrase(variant)
+        key = phrase.lower()
+        if phrase and key not in seen_artist:
+            seen_artist.add(key)
+            artist_phrases.append(phrase)
+    queries: list[tuple[str, bool]] = []
+    if soundtrack:
+        queries.extend(
+            (f'releasegroup:"{title}" AND artist:"{phrase}" AND secondarytype:soundtrack', True)
+            for phrase in artist_phrases
+        )
+        queries.append((f'releasegroup:"{title}" AND secondarytype:soundtrack', False))
+    queries.extend(
+        (f'releasegroup:"{title}" AND artist:"{phrase}"', True) for phrase in artist_phrases
+    )
+    queries.append((f'releasegroup:"{title}"', False))
+
+    merged: list[dict] = []
+    seen_ids: set[str] = set()
+    any_ok = False
+    for query, constrained in queries:
+        groups = _fetch_release_groups(mb, query)
+        if groups is None:
+            continue
+        any_ok = True
+        for rg in groups:
+            if not isinstance(rg, dict):
+                continue
+            rid = rg.get("id")
+            if not rid or rid in seen_ids:
+                continue
+            seen_ids.add(rid)
+            item = dict(rg)
+            item["_constrained"] = constrained
+            merged.append(item)
+        if _has_preferred(merged, soundtrack):
+            break
+    if not any_ok and not merged:
+        return [], False
+    return merged, True
+
+
+def _pick_release_group(groups: list[dict], *, soundtrack: bool) -> dict | None:
+    acceptable = [rg for rg in groups if _acceptable_release_group(rg)]
+    if not acceptable:
+        return None
+    acceptable.sort(key=lambda rg: _rank_release_group(rg, soundtrack=soundtrack), reverse=True)
+    return acceptable[0]
+
+
+def suggest_album(
+    album: str,
+    album_artist: str,
+    *,
+    soundtrack: bool = False,
+    mb: MusicBrainzClient | None = None,
+    lookup: GenreLookup | None = None,
+) -> dict:
+    """
+    Suggest a year and official genre for an album from a MusicBrainz release-group.
+
+    Does not write files, the catalog, or the per-song year cache.
+    """
+    album = " ".join((album or "").split())
+    album_artist = " ".join((album_artist or "").split())
+    empty = {
+        "ok": True,
+        "year": None,
+        "genre": None,
+        "release": None,
+        "artist": None,
+        "score": None,
+        "reason": "no_match",
+    }
+    if not album:
+        return empty
+
+    gl = lookup or GenreLookup(mb)
+    groups, ok = _search_album_groups(
+        gl.mb, album, album_artist, soundtrack=soundtrack
+    )
+    if not ok:
+        return {
+            "ok": False,
+            "year": None,
+            "genre": None,
+            "release": None,
+            "artist": None,
+            "score": None,
+            "reason": "mb_error",
+        }
+    best = _pick_release_group(groups, soundtrack=soundtrack)
+    if not best:
+        return empty
+    genre = gl.genres_for_release_group(str(best.get("id") or ""))
+    genre = genre.strip() if isinstance(genre, str) else None
+    return {
+        "ok": True,
+        "year": parse_year(best.get("first-release-date")),
+        "genre": genre or None,
+        "release": (best.get("title") or "").strip() or None,
+        "artist": _release_group_artist(best) or None,
+        "score": int(best.get("score") or 0),
+        "reason": None,
     }
