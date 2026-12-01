@@ -8,6 +8,7 @@ Coda — local music library UI.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import mimetypes
 import os
@@ -20,7 +21,7 @@ from typing import Any, Callable, Literal
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
@@ -94,8 +95,13 @@ from yamaha import set_program as yamaha_set_program
 from yamaha import status as yamaha_status
 from year_lookup import MusicBrainzClient
 from youtube import YouTubeError
+from youtube import begin_speaker_stream as youtube_begin_stream
+from youtube import cached as youtube_cached
+from youtube import end_speaker_stream as youtube_end_stream
 from youtube import media_path as youtube_media_path
 from youtube import prepare as youtube_prepare
+from youtube import read_speaker_chunk as youtube_read_chunk
+from youtube import stop_speaker_stream as youtube_stop_stream
 
 load_dotenv(os.path.join(ROOT, ".env"))
 
@@ -246,6 +252,12 @@ class RadioPlayBody(BaseModel):
 class YouTubePlayBody(BaseModel):
     url: str = Field(min_length=8, max_length=500)
     output: Literal["browser", "up2stream"] = "browser"
+    media_base_url: str = ""
+
+
+class YouTubeSeekBody(BaseModel):
+    video_id: str = Field(min_length=11, max_length=11)
+    seconds: float = Field(ge=0, le=172800)
     media_base_url: str = ""
 
 
@@ -1132,6 +1144,7 @@ def api_player_play(body: PlayerPlayBody):
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Song not found")
     media_url = _abs_media_url(body.media_base_url, body.song_id)
+    youtube_stop_stream()
     selected = _require_selected_devices()
     if len(selected) >= 2:
         host, _guests = _ensure_group()
@@ -1181,6 +1194,7 @@ def api_player_stop(body: PlayerStopBody | None = None):
             raise _player_http_error(e) from e
     if body.ungroup or len(_selected_devices()) < 2:
         _release_group()
+    youtube_stop_stream()
     _player_state["song_id"] = None
     _player_state["media_url"] = None
     _player_state["fetched_ids"] = set()
@@ -1298,6 +1312,7 @@ def api_yamaha_program(body: YamahaProgramBody):
 
 
 def _play_url_on_selected(url: str) -> dict:
+    youtube_stop_stream()
     selected = _require_selected_devices()
     if len(selected) >= 2:
         host, _guests = _ensure_group()
@@ -1374,17 +1389,20 @@ def api_youtube_play(body: YouTubePlayBody):
         raise HTTPException(400, str(e)) from e
     except YouTubeError as e:
         raise HTTPException(502, str(e)) from e
-    media_path = f"/api/youtube/media/{item['id']}.{item['ext']}"
+    file_path = f"/api/youtube/media/{item['id']}.{item['ext']}"
+    speaker_stream = bool(item.get("speaker_stream"))
     result: dict[str, Any] = {
         "id": item["id"],
         "title": item["title"],
         "channel": item["channel"],
         "duration_secs": item["duration_secs"],
-        "media_path": media_path,
+        "media_path": file_path,
+        "speaker_stream": speaker_stream,
         "output": body.output,
     }
     if body.output == "up2stream":
-        media_url = f"{_media_origin(body.media_base_url)}{media_path}"
+        speaker_path = f"/api/youtube/stream/{item['id']}" if speaker_stream else file_path
+        media_url = f"{_media_origin(body.media_base_url)}{speaker_path}"
         result.update(_play_url_on_selected(media_url))
         _player_state["song_id"] = None
         _player_state["media_url"] = media_url
@@ -1410,6 +1428,65 @@ def api_youtube_media(request: Request, video_id: str, ext: str | None = None):
         mime = "audio/mp4" if ext == ".m4a" else "audio/mpeg"
     _note_media_fetch(request)
     return FileResponse(path, media_type=mime, filename=os.path.basename(path))
+
+
+def _youtube_stream_start(video_id: str, seconds: float) -> float:
+    try:
+        item = youtube_cached(video_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not item or not item.get("speaker_stream"):
+        raise HTTPException(404, "Video not found")
+    start = max(0.0, float(seconds or 0))
+    duration = item.get("duration_secs")
+    if duration and start >= duration:
+        start = max(0.0, float(duration) - 1)
+    return start
+
+
+@app.get("/api/youtube/stream/{video_id}")
+async def api_youtube_stream(request: Request, video_id: str, start: float = 0):
+    offset = _youtube_stream_start(video_id, start)
+    try:
+        proc = youtube_begin_stream(video_id, offset)
+    except YouTubeError as e:
+        raise HTTPException(502, str(e)) from e
+    _note_media_fetch(request)
+
+    async def chunks():
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                data = await asyncio.to_thread(youtube_read_chunk, proc)
+                if data is None:
+                    continue
+                if not data:
+                    break
+                yield data
+        finally:
+            youtube_end_stream(proc)
+
+    return StreamingResponse(
+        chunks(),
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store", "Accept-Ranges": "none"},
+    )
+
+
+@app.post("/api/youtube/seek")
+def api_youtube_seek(body: YouTubeSeekBody):
+    start = _youtube_stream_start(body.video_id, body.seconds)
+    media_url = (
+        f"{_media_origin(body.media_base_url)}"
+        f"/api/youtube/stream/{body.video_id}?start={start:.1f}"
+    )
+    result = _play_url_on_selected(media_url)
+    _player_state["song_id"] = None
+    _player_state["media_url"] = media_url
+    _player_state["fetched_ids"] = set()
+    result["seconds"] = start
+    return result
 
 
 @app.post("/api/songs/{song_id}/lookup")
@@ -1623,16 +1700,15 @@ def api_genre_batch(
 def api_library_rescan(
     ingest: bool = Query(
         default=True,
-        description="If true, run year lookup + genre fill on newly detected files",
+        description="If true, mark newly detected files as added. Tags are not changed.",
     ),
 ):
     """
-    Detect files in music/ not yet through Rescan/Ingest (separate from UI listing).
-    With ingest=true (default), seed meta and run year + genre pipelines on those only.
+    Detect files in music/ not yet through Rescan/Ingest.
+    New files are indexed and marked ingested. Tags are left as they are.
     """
     sync_catalog()
     new_paths = list_new_song_paths()
-    nested_paths = [path for path in new_paths if is_nested_track(path)]
     flat_paths = [path for path in new_paths if not is_nested_track(path)]
     duplicates = find_duplicate_paths(flat_paths)
 
@@ -1657,92 +1733,19 @@ def api_library_rescan(
             "skipped_unsupported": 0,
         }
 
-    # Year lookup and renaming stay on loose singles. Album folders are indexed only.
+    # Record new files without rewriting their tags.
     seed_meta_for_songs(flat_paths)
     get_library_summaries()
 
-    year_looked_up = 0
-    year_applied = 0
-    genre_applied = 0
     new_songs_out: list[dict] = []
     finalized_paths: list[str] = []
-
+    for path in new_paths:
+        if not os.path.isfile(path):
+            continue
+        new_songs_out.append(_public_song(song_summary(path)))
+        finalized_paths.append(path)
     if ingest:
-        lookup = GenreLookup(mb=_mb)
-        for path in nested_paths:
-            if not os.path.isfile(path):
-                continue
-            new_songs_out.append(_public_song(song_summary(path)))
-            finalized_paths.append(path)
-        for path in flat_paths:
-            if not os.path.isfile(path):
-                continue
-            path_after = path
-            try:
-                out = run_combined_lookup(path, mb=_mb, force=False)
-            except Exception as e:
-                new_songs_out.append(
-                    {
-                        "filename": os.path.basename(path),
-                        "error": f"year_lookup:{e}",
-                    }
-                )
-                finalized_paths.append(path)
-                continue
-            if not out.get("skipped"):
-                year_looked_up += 1
-            if out.get("applied"):
-                year_applied += 1
-
-            # Path may have changed after rename on auto-apply
-            song = out.get("song") or {}
-            path_after = song.get("path") or path
-            if not os.path.isfile(path_after):
-                sid = song.get("id")
-                resolved = resolve_path_by_id(sid) if sid else None
-                path_after = resolved or path_after
-
-            try:
-                gout = fill_genre_for_path(path_after, lookup=lookup, force=False)
-            except Exception as e:
-                new_songs_out.append(
-                    {
-                        "id": song.get("id"),
-                        "artist": song.get("artist"),
-                        "title": song.get("title"),
-                        "filename": os.path.basename(path_after),
-                        "year_applied": out.get("applied", False),
-                        "error": f"genre:{e}",
-                    }
-                )
-                finalized_paths.append(path_after)
-                continue
-
-            if gout.get("applied"):
-                genre_applied += 1
-            song = gout.get("song") or song
-            path_after = song.get("path") or path_after
-            finalized_paths.append(path_after)
-            new_songs_out.append(
-                {
-                    "id": song.get("id"),
-                    "artist": song.get("artist"),
-                    "title": song.get("title"),
-                    "year": song.get("year"),
-                    "genre": song.get("genre") or "",
-                    "confidence": song.get("confidence"),
-                    "verified": bool(song.get("verified")),
-                    "filename": song.get("filename") or os.path.basename(path_after),
-                    "year_applied": out.get("applied", False),
-                    "genre_applied": gout.get("applied", False),
-                }
-            )
-        # Mark attempted paths ingested so listing alone won't leave them pending forever
-        mark_paths_ingested(finalized_paths or new_paths)
-    else:
-        for path in new_paths:
-            s = song_summary(path)
-            new_songs_out.append(_public_song(s))
+        mark_paths_ingested(finalized_paths)
 
     songs = _list_songs()
     needing = sum(
@@ -1755,9 +1758,9 @@ def api_library_rescan(
     return {
         "new_count": len(new_paths),
         "ingested": ingest,
-        "year_looked_up": year_looked_up,
-        "year_applied": year_applied,
-        "genre_applied": genre_applied,
+        "year_looked_up": 0,
+        "year_applied": 0,
+        "genre_applied": 0,
         "needing_review": needing,
         "duplicates": [
             {

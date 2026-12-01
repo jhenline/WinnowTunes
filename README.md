@@ -1,6 +1,6 @@
 # Coda
 
-Coda is a local player for a folder of `.mp3` and `.flac` files. Open it in a browser to browse artists and albums, queue tracks, and play them on this machine or on UP2STREAM speakers. It can also play internet radio and control a Yamaha RX-V673. The same UI can look up and fix years and genres.
+Coda is a local player for a folder of `.mp3` and `.flac` files. Open it in a browser to browse artists and albums, queue tracks, and play them on this machine or on UP2STREAM speakers. It also plays internet radio, plays a YouTube link, and controls a Yamaha RX-V673. Years, genres, and album tags are edited by hand.
 
 Audio files in `music/` stay the source of truth. Coda keeps a SQLite index of artists, albums, genres, and tracks in `catalog.sqlite`, rebuilt from tags when the library changes.
 
@@ -17,9 +17,9 @@ mkdir -p music
 cp .env.example .env
 ```
 
-Put your audio files in `music/`. Year lookups that use OpenAI need `OPENAI_API_KEY` in `.env` (optional `OPENAI_MODEL`, default `gpt-4o-mini`). MusicBrainz lookups and genre fill work without it.
+Put your audio files in `music/`.
 
-ffmpeg is needed for the command-line curator, the volume normalizer, and YouTube audio that is not already m4a or mp3.
+ffmpeg is needed for the command-line curator, the volume normalizer, and YouTube audio that is not already m4a or mp3. yt-dlp downloads that audio.
 
 ---
 
@@ -40,6 +40,8 @@ To keep it running on a Debian or Ubuntu host, see **[deploy/README.md](deploy/R
 
 Coda has **no built-in login**. Use a trusted LAN, Tailscale/VPN, or reverse-proxy auth before exposing it beyond your network.
 
+The **Dark** / **Light** button in the header is stored in this browser.
+
 ---
 
 ## Player
@@ -50,17 +52,32 @@ Choose **Output** before you play.
 - **UP2STREAM** plays on the checked Linkplay / Arylic speakers. Add each speaker by name and IP; the list is stored in `player_config.json`. Each speaker has its own volume and mute.
 - With two or more speakers checked, they play in sync. The host is the speaker at `DEFAULT_SYNC_HOST` in `webapp.py` when that speaker is checked; otherwise it is the saved group host.
 
+Then open **Radio**, **Local music**, or **YouTube**.
+
 ### Local music
 
-Browse by **Artist**, **Album**, or **Tracks**. Search by artist, title, album, or genre. Filter by year confidence, sort the table, and show or hide columns.
+Browse by **Artist**, **Album**, or **Tracks**. Search matches artist, title, album, or album artist. Filter by year confidence, sort the table, and show or hide columns.
 
 - **Play** starts a song. **Queue** adds it.
 - **Play all** and **Shuffle all** replace the queue with the songs currently shown and start the first one.
 - The player bar stays available when the library is collapsed: pause, next, stop, seek, and the queue.
+- On an album, **Edit album** writes the title, artist, year, and genre you type onto every track in that album.
 
 ### Radio
 
 Search [Radio Browser](https://www.radio-browser.info/) by station name and save favorites in `radio_favorites.json`. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.
+
+### YouTube
+
+Paste a `youtube.com`, `music.youtube.com`, `youtu.be`, or `youtube-nocookie.com` link and press **Play**. The link has to name one video. A playlist link with no video, and a live or upcoming stream, are refused.
+
+The first play waits while yt-dlp downloads the audio, preferring m4a. Other formats are converted to mp3 with ffmpeg. Later plays of the same video use the file in `cache/youtube/`.
+
+There is no time limit on that cache. Coda keeps the 8 videos used most recently and drops the oldest when a 9th is downloaded. Playing a cached video counts as a new use, so it is kept. The video you just started is never the one removed.
+
+The browser plays the downloaded file. Speakers do too, except a video of 3 hours or longer. Those are sent to the speakers as a live 128 kbps MP3 stream, so the speaker does not have to read the index inside a multi-hour file. Seeking one of those restarts the stream at the new position.
+
+Starting a video stops the current song or station and does not resume the queue.
 
 ### Receiver
 
@@ -75,32 +92,26 @@ These live in the options menu.
 | Action | What it does |
 |--------|----------------|
 | **Library stats** | Artist, album, and track counts, year-confidence totals, and most-played tracks and artists |
-| **Fix tags** | Shows year editing, Verify, Edit, and Lookup on each track |
-| **Lookup batch** | Asks MusicBrainz and OpenAI for the next N unverified songs (Batch size). Does not walk the whole library in one click |
-| **Fill genres** | Writes MusicBrainz genres for the next N songs. Blanks and leftover junk tags go first. No OpenAI |
-| **Rescan / Ingest** | Picks up files not yet processed (year lookup and genre) |
+| **Fix tags** | Shows the year field, Verify, and Edit on each track, and shows the Confidence and Source columns |
+| **Fetch art** | Saves a cover for up to 50 albums that do not have one yet, and writes `folder.jpg` beside each of those albums |
+| **Rescan / Ingest** | Adds files in `music/` that are not in the library yet. Does not change tags |
 | **Match CSV** | Upload `artist,song_title` rows and download the ones found in the library |
-| **Apply high** / **Preview apply high** | Writes remaining high-confidence year suggestions into tags and filenames, then marks them verified |
 
-**Edit** writes artist, title, and year to the tags and filename, updates the cache, and marks the song verified. **Verify** accepts the current year without changing it.
+**Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Verify** accepts the current year without changing it. A song with no year cannot be verified.
 
-**Lookup** queries MusicBrainz and OpenAI:
-
-- If both agree on the year, Coda writes the year and the OpenAI artist/title, then marks the song verified.
-- If they disagree, or only one has a year, the suggestion stays in `songs_meta.json` for review.
-- Verified songs are skipped unless the lookup is forced.
+Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`.
 
 ### Confidence
 
 | Value | Meaning |
 |-------|---------|
-| `verified` | You confirmed it, or MusicBrainz and OpenAI agreed and it was applied |
-| `high` | MusicBrainz and OpenAI agree on the year |
-| `medium` | The sources disagree, or only one source has a year |
+| `verified` | You confirmed the year |
+| `high` | A past lookup found strong agreement |
+| `medium` | A past lookup was uncertain |
 | `low` | Tag or filename fallback, or a weak match |
 | `missing` | No year found |
 
-Verified entries in `songs_meta.json` are not overwritten by later lookups unless you force them.
+These values are records of earlier lookups. The player does not look up a year or genre for you. Rescan only indexes new files.
 
 ---
 
@@ -137,7 +148,7 @@ python3 normalize_volume.py --lufs -16   # quieter, Apple-style
 
 ### Plex album retagger (`retag_album.py`)
 
-Retags every track as one compilation album, ordered by original release year, so Plex can play them in sequence. Tagging does not rename files.
+Retags every track as one compilation album, ordered by original release year, so Plex can play them in sequence. Tagging does not rename files. This tool can still ask MusicBrainz for a year. Pass `--no-musicbrainz` to skip that.
 
 ```bash
 .venv/bin/python retag_album.py --dry-run
@@ -163,16 +174,19 @@ Coda/
 ├── webapp.py                # Player and library UI
 ├── catalog.py               # SQLite artist / album / track index
 ├── music_lib.py             # Tags and metadata helpers
+├── album_art.py             # Cover lookup and folder.jpg
+├── youtube.py               # YouTube download and speaker stream
 ├── up2stream.py             # Linkplay / UP2STREAM client
 ├── yamaha.py                # Yamaha RX-V673 client
 ├── radio.py                 # Radio Browser search and favorites
-├── year_lookup.py           # MusicBrainz year lookup
 ├── templates/ / static/     # UI
 ├── deploy/                  # systemd unit and nginx sample
 ├── player_config.json       # Saved speakers
 ├── radio_favorites.json     # Saved stations
 ├── catalog.sqlite           # Library index
 ├── songs_meta.json          # Confidence and verified years
+├── art/                     # Cached album covers
+├── cache/youtube/           # Downloaded YouTube audio (kept out of git)
 ├── curate_music.py          # Terminal curator
 ├── normalize_volume.py      # Loudness normalizer
 ├── retag_album.py           # One-album retag for Plex

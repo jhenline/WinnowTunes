@@ -7,12 +7,9 @@
   const browseEl = $("browse");
   const libraryCrumb = $("library-crumb");
   let libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
-  const batchSizeEl = $("batch-size");
   const bodyEl = $("songs-body");
   const statsEl = $("stats");
   const statusEl = $("status");
-  const lookupBatchBtn = $("btn-lookup-batch");
-  const fillGenresBtn = $("btn-fill-genres");
   const fetchArtBtn = $("btn-fetch-art");
   const rescanBtn = $("btn-rescan");
   const matchCsvBtn = $("btn-match-csv");
@@ -58,16 +55,10 @@
   const albumEditYear = $("album-edit-year");
   const albumEditGenre = $("album-edit-genre");
   const albumEditShelf = $("album-edit-shelf");
-  const albumSuggestBtn = $("album-suggest");
-  const albumSuggestResult = $("album-suggest-result");
-  const albumSuggestActions = $("album-suggest-actions");
-  const albumUseYear = $("album-use-year");
-  const albumUseGenre = $("album-use-genre");
   const editSongLabel = $("edit-song-label");
   const editCandidates = $("edit-candidates");
 
   let songs = [];
-  let lastSongPayload = null;
   let editingId = null;
   const QUEUE_STORAGE_KEY = "coda-queue";
   let queue = [];
@@ -192,27 +183,6 @@
     return fmt;
   }
 
-  function batchSize() {
-    const n = Number(batchSizeEl.value);
-    return Number.isFinite(n) && n > 0 ? n : 10;
-  }
-
-  function libraryTotals() {
-    const counts = (lastSongPayload && lastSongPayload.counts) || {};
-    const libraryTotal = Object.values(counts).reduce((a, b) => a + Number(b || 0), 0);
-    const verified = (lastSongPayload && lastSongPayload.verified) || 0;
-    const needingReview = Math.max(libraryTotal - verified, 0);
-    return { libraryTotal, verified, needingReview };
-  }
-
-  function updateBatchTooltip() {
-    const n = batchSize();
-    const { needingReview } = libraryTotals();
-    lookupBatchBtn.title =
-      `Query MusicBrainz + OpenAI for the next ${n} unverified songs ` +
-      `(~${needingReview} still need review). Does not process the whole library in one click.`;
-  }
-
   function clearLookupResult() {
     lookupResultEl.hidden = true;
     lookupResultEl.classList.remove("tone-success", "tone-warn", "tone-muted", "tone-error");
@@ -226,54 +196,6 @@
     lookupResultTitle.textContent = title || "";
     lookupResultDetail.textContent = detail || "";
     lookupResultEl.hidden = false;
-  }
-
-  function summarizeLookup(song, result) {
-    if (result.skipped) {
-      return {
-        title: "Lookup skipped",
-        detail: `${song.artist} — ${song.title} is already verified.`,
-        tone: "muted",
-      };
-    }
-    const lk = result.lookup || {};
-    const songOut = result.song || song;
-    const name = `${songOut.artist || song.artist} — ${songOut.title || song.title}`;
-    const year = lk.year ?? songOut.year ?? "?";
-    const mb = lk.mb_year;
-    const ai = lk.openai_year;
-    const filterNote =
-      confidenceEl.value === "needs_review"
-        ? " Removed from Needs review."
-        : "";
-
-    if (result.applied) {
-      let detail = `Verified ${name} → ${year}.`;
-      if (lk.reason === "openai_high_over_mb" && mb != null) {
-        detail = `Verified ${name} → ${year} (OpenAI over MB ${mb}).`;
-      } else if (lk.reason === "years_agree" && mb != null && ai != null) {
-        detail = `Verified ${name} → ${year} (MusicBrainz + OpenAI agreed).`;
-      }
-      if (result.openai_configured === false) {
-        detail += " OpenAI key missing — MusicBrainz only.";
-      }
-      detail += filterNote;
-      return { title: "Lookup applied", detail, tone: "success" };
-    }
-
-    if (lk.reason === "years_disagree") {
-      return {
-        title: "Lookup needs review",
-        detail: `Suggested ${year} for ${name}. OpenAI ${ai ?? "—"} vs MB ${mb ?? "—"} — not applied.`,
-        tone: "warn",
-      };
-    }
-
-    let detail = `Suggested ${year} for ${name} (${lk.confidence || "?"}, ${lk.source || "?"}). Not applied.`;
-    if (result.openai_configured === false) {
-      detail += " OpenAI key missing.";
-    }
-    return { title: "Lookup complete", detail, tone: "warn" };
   }
 
   function formatTime(seconds) {
@@ -720,11 +642,19 @@
         : currentYoutube
           ? { duration_secs: currentYoutube.duration_secs }
           : null;
-      applyRemoteSnapshot(data, song);
+      const snapshot = currentYoutube && currentYoutube.speakerStream
+        ? {
+            ...data,
+            position_secs: (Number(currentYoutube.streamStart) || 0) + (Number(data.position_secs) || 0),
+            duration_secs: currentYoutube.duration_secs || null,
+          }
+        : data;
+      applyRemoteSnapshot(snapshot, song);
       if (data.devices) applyDeviceUpdates(data.devices);
       const status = data.status || "stop";
       const fetched = Boolean(data.media_fetched);
-      const waited = Date.now() - remotePlayStartedAt >= REMOTE_FETCH_WAIT_MS;
+      const fetchWait = currentYoutube && currentYoutube.speakerStream ? 20000 : REMOTE_FETCH_WAIT_MS;
+      const waited = Date.now() - remotePlayStartedAt >= fetchWait;
       const stuckLoad =
         !fetched && waited && (status === "load" || status === "none" || status === "stop");
 
@@ -761,6 +691,11 @@
         syncPauseButton();
         updateRowPlayButtons();
       } else if (status === "stop" && fetched && Date.now() > ignoreRemoteStopUntil) {
+        if (currentYoutube && currentYoutube.speakerStream) {
+          const end = Number(currentYoutube.duration_secs) || 0;
+          const pos = (Number(currentYoutube.streamStart) || 0) + (Number(data.position_secs) || 0);
+          if (!(end > 0 && pos >= end - 20)) return;
+        }
         if (suppressQueueAdvance || queueAdvancing) return;
         stopRemotePoll();
         if (currentYoutube) {
@@ -960,8 +895,7 @@
                 <button type="button" class="btn tiny" data-action="edit">Edit</button>
                 ${
                   fixTags
-                    ? `<button type="button" class="btn tiny" data-action="verify" title="Accept the current year as correct. Marks the song verified so auto-lookup will not overwrite it."${s.verified ? " disabled" : ""}>Verify</button>
-                <button type="button" class="btn tiny" data-action="lookup" title="Query MusicBrainz + OpenAI. When both agree on the year, tags/filename (and corrected names) are applied automatically and marked verified.">Lookup</button>`
+                    ? `<button type="button" class="btn tiny" data-action="verify" title="Accept the current year as correct and mark the song verified."${s.verified ? " disabled" : ""}>Verify</button>`
                     : ""
                 }
               </div>
@@ -1092,9 +1026,7 @@
         applySongFilter(params);
         const data = await api(`/api/songs?${params.toString()}`);
         songs = data.songs || [];
-        lastSongPayload = data;
         renderRows();
-        updateBatchTooltip();
         const more = data.truncated ? `, showing ${songs.length}` : "";
         setStatus(`${data.total} song${data.total === 1 ? "" : "s"}${more}`);
         return;
@@ -1106,7 +1038,6 @@
         const query = params.toString();
         const data = await api(`/api/library/artists${query ? `?${query}` : ""}`);
         renderArtists(data.artists || []);
-        updateBatchTooltip();
         const note = unverifiedOnly() ? " with unverified tracks" : "";
         setStatus(`${data.total} artist${data.total === 1 ? "" : "s"}${note} · ${data.library_total} tracks`);
         return;
@@ -1116,7 +1047,6 @@
         if (!libraryView.artistId && !unverifiedOnly()) {
           const cols = Math.max(visibleColumnCount(), 1);
           bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">Choose an artist first.</td></tr>`;
-          updateBatchTooltip();
           setStatus("Choose an artist");
           return;
         }
@@ -1125,7 +1055,6 @@
         if (unverifiedOnly()) params.set("unverified", "true");
         const data = await api(`/api/library/albums?${params.toString()}`);
         renderAlbums(data.albums || []);
-        updateBatchTooltip();
         const note = unverifiedOnly() ? " with unverified tracks" : "";
         setStatus(`${data.total} album${data.total === 1 ? "" : "s"}${note}`);
         return;
@@ -1133,7 +1062,6 @@
       if (!libraryView.albumId && !libraryView.artistId && !unverifiedOnly()) {
         songs = [];
         renderRows();
-        updateBatchTooltip();
         setStatus("Choose an artist or album");
         return;
       }
@@ -1143,9 +1071,7 @@
       applySongFilter(params);
       const data = await api(`/api/songs?${params.toString()}`);
       songs = data.songs || [];
-      lastSongPayload = data;
       renderRows();
-      updateBatchTooltip();
       setStatus(`${data.total} song${data.total === 1 ? "" : "s"}`);
     } catch (err) {
       setStatus(err.message, true);
@@ -1210,7 +1136,7 @@
     );
     editCandidates.innerHTML = parts.length
       ? parts.join("")
-      : `<p class="dialog-song">No lookup candidates yet. Run Lookup first.</p>`;
+      : `<p class="dialog-song">No saved suggestions. Type the fields below.</p>`;
     dialog.showModal();
   }
 
@@ -1323,26 +1249,8 @@
         await loadSongs();
       } else if (action === "edit") {
         openEdit(song);
-      } else if (action === "lookup") {
-        btn.disabled = true;
-        setStatus(`Looking up ${song.artist} — ${song.title} (MusicBrainz + OpenAI)…`);
-        const result = await api(`/api/songs/${id}/lookup`, {
-          method: "POST",
-          body: JSON.stringify({ force: true }),
-        });
-        await loadSongs();
-        const summary = summarizeLookup(song, result);
-        showLookupResult(summary);
-        setStatus(summary.title);
       }
     } catch (err) {
-      if (action === "lookup") {
-        showLookupResult({
-          title: "Lookup failed",
-          detail: err.message,
-          tone: "error",
-        });
-      }
       setStatus(err.message, true);
       btn.disabled = false;
     }
@@ -1380,7 +1288,6 @@
   $("edit-cancel").addEventListener("click", () => dialog.close());
 
   let albumEditState = null;
-  let albumSuggest = null;
 
   function sharedField(values) {
     const uniq = [...new Set(values)];
@@ -1407,7 +1314,6 @@
     albumEditArtist.value = albumArtist;
     albumEditYear.value = year;
     albumEditGenre.value = genre;
-    clearAlbumSuggest();
     if (collection) {
       albumEditShelf.hidden = false;
       albumEditShelf.textContent = `This album stays under ${collection} because of its folder. Album title, year, and genre are saved.`;
@@ -1425,60 +1331,6 @@
   });
 
   $("album-edit-cancel").addEventListener("click", () => albumDialog.close());
-
-  function clearAlbumSuggest() {
-    albumSuggest = null;
-    albumSuggestResult.hidden = true;
-    albumSuggestResult.textContent = "";
-    albumSuggestActions.hidden = true;
-    albumUseYear.hidden = true;
-    albumUseGenre.hidden = true;
-  }
-
-  function albumSuggestLine(data) {
-    const who = [data.release, data.artist].filter(Boolean).join(" — ");
-    const what = [data.year, data.genre].filter((value) => value != null && value !== "").join(" · ");
-    const body = [who, what].filter(Boolean).join(" · ");
-    return body ? `MusicBrainz: ${body}` : "MusicBrainz: no matching album";
-  }
-
-  albumSuggestBtn.addEventListener("click", async () => {
-    if (!albumEditState) return;
-    albumSuggestBtn.disabled = true;
-    setStatus("Looking up album on MusicBrainz…");
-    try {
-      const data = await api(`/api/library/albums/${albumEditState.id}/suggest`, {
-        method: "POST",
-        body: JSON.stringify({
-          album: albumEditTitle.value.trim(),
-          album_artist: albumEditArtist.value.trim(),
-        }),
-      });
-      albumSuggest = data;
-      const hasYear = data.year != null && data.year !== "";
-      const hasGenre = !!(data.genre || "").trim();
-      albumSuggestResult.hidden = false;
-      albumSuggestResult.textContent = hasYear || hasGenre
-        ? albumSuggestLine(data)
-        : "MusicBrainz: no matching album";
-      albumUseYear.hidden = !hasYear;
-      albumUseGenre.hidden = !hasGenre;
-      albumSuggestActions.hidden = !hasYear && !hasGenre;
-      setStatus("");
-    } catch (err) {
-      setStatus(err.message, true);
-    } finally {
-      albumSuggestBtn.disabled = false;
-    }
-  });
-
-  albumUseYear.addEventListener("click", () => {
-    if (albumSuggest && albumSuggest.year != null) albumEditYear.value = String(albumSuggest.year);
-  });
-
-  albumUseGenre.addEventListener("click", () => {
-    if (albumSuggest && albumSuggest.genre) albumEditGenre.value = albumSuggest.genre;
-  });
 
   albumEditForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1548,93 +1400,35 @@
     clearLookupResult();
   });
 
-  batchSizeEl.addEventListener("change", updateBatchTooltip);
-
-  lookupBatchBtn.addEventListener("click", async () => {
-    const n = batchSize();
-    const beforeNeeding = libraryTotals().needingReview;
-    const willProcess = Math.min(n, beforeNeeding || n);
-    if (
-      !confirm(
-        `Look up the next ${willProcess} song${willProcess === 1 ? "" : "s"} with MusicBrainz + OpenAI?\n\n` +
-          `About ${beforeNeeding} still need review. This does not process the whole library.`
-      )
-    ) {
-      return;
-    }
-
-    const btn = lookupBatchBtn;
-    btn.disabled = true;
-    setStatus(`Running batch lookup for ${willProcess} song${willProcess === 1 ? "" : "s"}…`);
-    try {
-      const data = await api(`/api/lookup/batch?limit=${n}&force=true`, { method: "POST" });
-      await loadSongs();
-      const applied = data.applied || 0;
-      const processed = data.processed || 0;
-      const remaining = libraryTotals().needingReview;
-      let detail =
-        `Looked up ${processed} of ~${beforeNeeding || processed} needing review; auto-applied ${applied}. ` +
-        `About ${remaining} still need review.`;
-      if (applied > 0 && confidenceEl.value === "needs_review") {
-        detail += " Applied songs left Needs review.";
-      }
-      if (data.openai_configured === false) {
-        detail += " OpenAI key missing — MusicBrainz only.";
-      }
-      showLookupResult({
-        title: "Lookup batch complete",
-        detail,
-        tone: applied > 0 ? "success" : "warn",
-      });
-      setStatus("Lookup batch complete");
-      updateBatchTooltip();
-    } catch (err) {
-      showLookupResult({
-        title: "Lookup batch failed",
-        detail: err.message,
-        tone: "error",
-      });
-      setStatus(err.message, true);
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
   rescanBtn.addEventListener("click", async () => {
     if (
       !confirm(
-        "Scan music/ for files not yet ingested and run year lookup + genre fill?\n\n" +
-          "Drop .mp3/.flac into music/ first. Files already shown in the table can still be new if they haven’t been ingested. Previously ingested tracks are skipped."
+        "Add songs in music/ that are not in the library yet?\n\n" +
+          "Tags are left as they are. Previously added tracks are skipped."
       )
     ) {
       return;
     }
     const btn = rescanBtn;
     btn.disabled = true;
-    setStatus("Scanning for new songs and ingesting…");
+    setStatus("Scanning for new songs…");
     try {
       const data = await api("/api/library/rescan?ingest=true", { method: "POST" });
       await loadSongs();
       const n = data.new_count || 0;
-      const yearApplied = data.year_applied || 0;
-      const yearLooked = data.year_looked_up || 0;
-      const genreApplied = data.genre_applied || 0;
-      const needing = data.needing_review ?? libraryTotals().needingReview;
       const dupes = data.duplicates || [];
-      let detail =
-        n === 0
-          ? "No new files found in music/."
-          : `Found ${n} new song${n === 1 ? "" : "s"}; looked up years on ${yearLooked} (auto-applied ${yearApplied}); genres on ${genreApplied}. About ${needing} still need review.`;
+      let detail = n === 0
+        ? "No new files found in music/."
+        : `Added ${n} song${n === 1 ? "" : "s"}. Tags were not changed.`;
       if (dupes.length) {
         detail += ` Warning: ${dupes.length} possible duplicate${dupes.length === 1 ? "" : "s"} (same artist/title as an existing track).`;
       }
       showLookupResult({
-        title: n === 0 ? "Rescan complete" : "Ingest complete",
+        title: "Rescan complete",
         detail,
-        tone: n === 0 ? "muted" : yearApplied > 0 || genreApplied > 0 ? "success" : "warn",
+        tone: n === 0 ? "muted" : "success",
       });
-      setStatus(n === 0 ? "No new songs" : `Ingested ${n} new song${n === 1 ? "" : "s"}`);
-      updateBatchTooltip();
+      setStatus(n === 0 ? "No new songs" : `Added ${n} new song${n === 1 ? "" : "s"}`);
     } catch (err) {
       showLookupResult({
         title: "Rescan failed",
@@ -1726,111 +1520,6 @@
     }
   });
 
-  fillGenresBtn.addEventListener("click", async () => {
-    const n = batchSize();
-    const willProcess = Math.min(n, songs.length || n);
-    if (
-      !confirm(
-        `Overwrite genre tags from MusicBrainz for up to ${willProcess} song${willProcess === 1 ? "" : "s"}?\n\n` +
-          `Prioritizes leftover junk (e.g. A Cappella) and blanks first, then other tracks. ` +
-          `Official genres only — blank if MusicBrainz has none. Free — no OpenAI.`
-      )
-    ) {
-      return;
-    }
-
-    const btn = fillGenresBtn;
-    btn.disabled = true;
-    setStatus(`Refilling genres for up to ${n} song${n === 1 ? "" : "s"} (MusicBrainz)…`);
-    try {
-      const data = await api(`/api/genre/batch?limit=${n}&force=true`, { method: "POST" });
-      await loadSongs();
-      const applied = data.applied || 0;
-      const processed = data.processed || 0;
-      const failed = data.failed || 0;
-      const junk = data.remaining_junk ?? 0;
-      const blank = data.remaining_blank ?? 0;
-      const results = data.results || [];
-      const updated = results.filter((r) => r.applied);
-      const cleared = updated.filter((r) => !(r.genre || "").trim());
-      const withGenre = updated.filter((r) => (r.genre || "").trim());
-      const maxList = 25;
-      const lines = [
-        `Updated ${applied} of ${processed}` +
-          (failed ? `; ${failed} with no official MusicBrainz genre` : "") +
-          `. Remaining junk: ${junk}. Blank: ${blank}.`,
-      ];
-      if (withGenre.length) {
-        lines.push("", "Set genre:");
-        withGenre.slice(0, maxList).forEach((r) => {
-          lines.push(`• ${r.artist} — ${r.title} → ${r.genre}`);
-        });
-        if (withGenre.length > maxList) {
-          lines.push(`…and ${withGenre.length - maxList} more`);
-        }
-      }
-      if (cleared.length) {
-        lines.push("", "Cleared (no official MB genre):");
-        cleared.slice(0, maxList).forEach((r) => {
-          lines.push(`• ${r.artist} — ${r.title}`);
-        });
-        if (cleared.length > maxList) {
-          lines.push(`…and ${cleared.length - maxList} more`);
-        }
-      }
-      showLookupResult({
-        title: "Fill genres complete",
-        detail: lines.join("\n"),
-        tone: applied > 0 ? "success" : "warn",
-      });
-      setStatus(
-        applied > 0
-          ? `Fill genres: updated ${applied} song${applied === 1 ? "" : "s"}`
-          : "Fill genres: no tags changed"
-      );
-    } catch (err) {
-      showLookupResult({
-        title: "Fill genres failed",
-        detail: err.message,
-        tone: "error",
-      });
-      setStatus(err.message, true);
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  $("btn-apply-dry").addEventListener("click", async () => {
-    try {
-      const data = await api("/api/apply/high-confidence", {
-        method: "POST",
-        body: JSON.stringify({ dry_run: true, min_confidence: "high" }),
-      });
-      setStatus(`Would apply ${data.count} high-confidence year(s)`);
-    } catch (err) {
-      setStatus(err.message, true);
-    }
-  });
-
-  $("btn-apply").addEventListener("click", async () => {
-    const btn = $("btn-apply");
-    if (!confirm("Write high-confidence suggested years to tags and filenames, and mark them verified?")) {
-      return;
-    }
-    btn.disabled = true;
-    try {
-      const data = await api("/api/apply/high-confidence", {
-        method: "POST",
-        body: JSON.stringify({ dry_run: false, min_confidence: "high" }),
-      });
-      setStatus(`Applied ${data.count} year(s)${data.errors?.length ? `, ${data.errors.length} error(s)` : ""}`);
-      await loadSongs();
-    } catch (err) {
-      setStatus(err.message, true);
-    } finally {
-      btn.disabled = false;
-    }
-  });
 
   $("btn-pause").addEventListener("click", async () => {
     if (currentStation) {
@@ -2018,10 +1707,25 @@
     const t = Number(scrubber.value);
     if (outputIsRemote() && Number.isFinite(t)) {
       try {
-        await api("/api/player/seek", {
-          method: "POST",
-          body: JSON.stringify({ seconds: t }),
-        });
+        if (currentYoutube && currentYoutube.speakerStream) {
+          currentYoutube.streamStart = t;
+          ignoreRemoteStopUntil = Date.now() + 15000;
+          remotePlayStartedAt = Date.now();
+          const data = await api("/api/youtube/seek", {
+            method: "POST",
+            body: JSON.stringify({
+              video_id: currentYoutube.id,
+              seconds: t,
+              media_base_url: window.location.origin,
+            }),
+          });
+          if (Number.isFinite(data.seconds)) currentYoutube.streamStart = data.seconds;
+        } else {
+          await api("/api/player/seek", {
+            method: "POST",
+            body: JSON.stringify({ seconds: t }),
+          });
+        }
       } catch (err) {
         setStatus(err.message, true);
       }
@@ -2293,7 +1997,7 @@
     optionsMenu.open = false;
   }
 
-  ["btn-lookup-batch", "btn-fill-genres", "btn-fetch-art", "btn-rescan", "btn-match-csv", "btn-apply", "btn-apply-dry"].forEach((id) => {
+  ["btn-fetch-art", "btn-rescan", "btn-match-csv"].forEach((id) => {
     $(id).addEventListener("click", closeOptionsMenu);
   });
 
@@ -2597,11 +2301,13 @@
         title: data.title,
         channel: data.channel || "",
         duration_secs: data.duration_secs,
+        speakerStream: Boolean(data.speaker_stream),
+        streamStart: 0,
       };
       currentStation = null;
       showYoutubeNowPlaying(currentYoutube);
       if (outputIsRemote()) {
-        ignoreRemoteStopUntil = Date.now() + 4000;
+        ignoreRemoteStopUntil = Date.now() + (currentYoutube.speakerStream ? 15000 : 4000);
         remotePlayStartedAt = Date.now();
         up2Hint.classList.remove("is-error");
         up2Hint.textContent = "Waiting for speaker to fetch the track…";

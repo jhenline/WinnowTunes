@@ -1237,17 +1237,6 @@ dialog h2 {
   color: var(--muted);
 }
 
-.album-suggest {
-  display: grid;
-  gap: 0.4rem;
-  justify-items: start;
-}
-
-.album-suggest-actions {
-  display: flex;
-  gap: 0.45rem;
-}
-
 .candidates {
   display: grid;
   gap: 0.35rem;

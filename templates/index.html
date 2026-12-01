@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=34" />
+  <link rel="stylesheet" href="/static/app.css?v=35" />
 </head>
 <body>
   <div class="page">
@@ -48,15 +48,11 @@
             <span class="options-section-label">Utilities</span>
             <button type="button" class="btn ghost" id="btn-directions">Directions</button>
             <button type="button" class="btn ghost" id="btn-library-stats">Library stats</button>
-            <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, Edit, and Lookup on each track">Fix tags</button>
-            <button type="button" class="btn ghost" id="btn-lookup-batch" title="Query MusicBrainz + OpenAI for the next N unverified songs (see Batch size). Does not process the whole library in one click.">Lookup batch</button>
-            <button type="button" class="btn ghost" id="btn-fill-genres" title="Overwrite genre tags from MusicBrainz official genres for the next N songs (see Batch size). Prioritizes leftover junk (e.g. A Cappella) and blanks first. Free — no OpenAI.">Fill genres</button>
+            <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, and Edit on each track">Fix tags</button>
             <button type="button" class="btn ghost" id="btn-fetch-art" title="Save album art for albums that do not have it yet, and write folder.jpg beside each album.">Fetch art</button>
-            <button type="button" class="btn ghost" id="btn-rescan" title="Ingest files not yet processed (year lookup + genre). Works even if they already appear in the table from a refresh.">Rescan / Ingest</button>
+            <button type="button" class="btn ghost" id="btn-rescan" title="Add files in music/ that are not in the library yet. Does not change tags.">Rescan / Ingest</button>
             <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
             <input type="file" id="match-csv-input" accept=".csv,text/csv" hidden />
-            <button type="button" class="btn ghost" id="btn-apply" title="Write suggested years for unverified high-confidence songs to tags and filenames, then mark them verified.">Apply high</button>
-            <button type="button" class="btn ghost" id="btn-apply-dry" title="Show how many unverified high-confidence suggestions would be written to tags and filenames, without making changes.">Preview apply high</button>
           </section>
         </div>
       </details>
@@ -135,18 +131,6 @@
             <option value="duration">Duration</option>
             <option value="format">Format</option>
             <option value="confidence">Confidence</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>Batch size</span>
-          <select id="batch-size" title="How many songs Lookup / Fill genres processes per click">
-            <option value="5">5</option>
-            <option value="10" selected>10</option>
-            <option value="25">25</option>
-            <option value="50">50</option>
-            <option value="100">100</option>
-            <option value="250">250</option>
-            <option value="500">500</option>
           </select>
         </label>
         <div class="field columns-field">
@@ -255,7 +239,7 @@
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
         <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
         <p>Local music: search, filter, and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
-        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities also cover library stats and the lookup, genre, album art, rescan, and CSV tools.</p>
+        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, tag editing, album art, rescan, and CSV matching.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
@@ -293,14 +277,6 @@
         <span>Genre</span>
         <input type="text" id="album-edit-genre" placeholder="Leave blank to keep each track" />
       </label>
-      <div class="album-suggest">
-        <button type="button" class="btn ghost" id="album-suggest">Suggest from MusicBrainz</button>
-        <p class="dialog-song" id="album-suggest-result" hidden></p>
-        <div class="album-suggest-actions" id="album-suggest-actions" hidden>
-          <button type="button" class="btn tiny" id="album-use-year" hidden>Use year</button>
-          <button type="button" class="btn tiny" id="album-use-genre" hidden>Use genre</button>
-        </div>
-      </div>
       <p class="dialog-song" id="album-edit-hint">A blank year or genre is left as it is on each track.</p>
       <p class="dialog-song" id="album-edit-shelf" hidden></p>
       <div class="dialog-actions">
@@ -350,6 +326,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=40"></script>
+  <script src="/static/app.js?v=42"></script>
 </body>
 </html>

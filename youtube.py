@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import subprocess
 import threading
 import urllib.parse
@@ -13,6 +14,8 @@ from music_lib import ROOT
 
 CACHE_DIR = os.path.join(ROOT, "cache", "youtube")
 CACHE_LIMIT = 8
+# Speakers cannot parse the index inside a multi-hour m4a file.
+SPEAKER_STREAM_SECONDS = 3 * 60 * 60
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 PLAYABLE_EXTS = (".m4a", ".mp3")
 SOURCE_EXTS = PLAYABLE_EXTS + (".webm", ".opus", ".ogg", ".aac", ".mp4", ".mka")
@@ -56,6 +59,17 @@ def video_id_from_url(url: str) -> str:
     return video_id
 
 
+def speaker_stream_for(duration_secs: int | None) -> bool:
+    return duration_secs is not None and duration_secs >= SPEAKER_STREAM_SECONDS
+
+
+def cached(video_id: str) -> dict | None:
+    if not VIDEO_ID_RE.match(video_id or ""):
+        raise ValueError("Unknown video")
+    with _lock:
+        return _load_cached(video_id)
+
+
 def media_path(video_id: str) -> str | None:
     if not VIDEO_ID_RE.match(video_id or ""):
         raise ValueError("Unknown video")
@@ -94,12 +108,14 @@ def _load_cached(video_id: str) -> dict | None:
     if not isinstance(meta, dict):
         return None
     ext = os.path.splitext(path)[1].lstrip(".").lower()
+    duration = _as_duration(meta.get("duration_secs"))
     return {
         "id": video_id,
         "title": str(meta.get("title") or "YouTube"),
         "channel": str(meta.get("channel") or ""),
-        "duration_secs": _as_duration(meta.get("duration_secs")),
+        "duration_secs": duration,
         "ext": ext,
+        "speaker_stream": speaker_stream_for(duration),
     }
 
 
@@ -165,6 +181,7 @@ def _download(video_id: str) -> dict:
         ),
         "duration_secs": duration,
         "ext": ext.lstrip("."),
+        "speaker_stream": speaker_stream_for(duration),
     }
     _write_meta(video_id, item)
     return item
@@ -230,6 +247,7 @@ def _write_meta(video_id: str, item: dict) -> None:
                 "title": item["title"],
                 "channel": item["channel"],
                 "duration_secs": item["duration_secs"],
+                "speaker_stream": bool(item.get("speaker_stream")),
             },
             handle,
         )
@@ -358,3 +376,92 @@ class _SilentLogger:
 
     def error(self, msg):
         return None
+
+
+_stream_proc: subprocess.Popen | None = None
+_stream_guard = threading.Lock()
+
+
+def begin_speaker_stream(video_id: str, start: float = 0) -> subprocess.Popen:
+    """Transcode the cached audio to MP3 on stdout. Replaces any stream already running."""
+    global _stream_proc
+    path = media_path(video_id)
+    if not path:
+        raise YouTubeError("Video not found")
+    offset = max(0.0, float(start or 0))
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{offset:.1f}",
+        "-re",
+        "-i",
+        path,
+        "-vn",
+        "-codec:a",
+        "libmp3lame",
+        "-b:a",
+        "128k",
+        "-f",
+        "mp3",
+        "pipe:1",
+    ]
+    with _stream_guard:
+        _terminate_stream(_stream_proc)
+        try:
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+        except FileNotFoundError as exc:
+            raise YouTubeError("ffmpeg is required to play this video on the speakers") from exc
+        _stream_proc = proc
+        return proc
+
+
+def end_speaker_stream(proc: subprocess.Popen | None) -> None:
+    """Stop this stream if it is still the active one, and always stop this process."""
+    global _stream_proc
+    with _stream_guard:
+        if proc is not None and _stream_proc is proc:
+            _stream_proc = None
+        _terminate_stream(proc)
+
+
+def stop_speaker_stream() -> None:
+    global _stream_proc
+    with _stream_guard:
+        proc = _stream_proc
+        _stream_proc = None
+        _terminate_stream(proc)
+
+
+def read_speaker_chunk(proc: subprocess.Popen) -> bytes | None:
+    """Return the next MP3 bytes, b'' at end, or None if nothing arrived yet."""
+    stream = proc.stdout
+    if stream is None:
+        return b""
+    ready, _, _ = select.select([stream], [], [], 0.5)
+    if not ready:
+        if proc.poll() is not None:
+            return b""
+        return None
+    data = stream.read(32768)
+    return data if data else b""
+
+
+def _terminate_stream(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
