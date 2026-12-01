@@ -638,6 +638,14 @@ def index(request: Request):
     return templates.TemplateResponse(request, "index.html", {"title": "Coda"})
 
 
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    path = os.path.join(ASSETS_DIR, "logo.png")
+    if not os.path.isfile(path):
+        raise HTTPException(404, "No favicon")
+    return FileResponse(path, media_type="image/png")
+
+
 @app.get("/api/library/artists")
 def api_library_artists(unverified: bool = False):
     sync_catalog()
