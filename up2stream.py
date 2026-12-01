@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -14,6 +15,10 @@ HOST_RE = re.compile(
 )
 # Input / streaming modes that are not local HTTP URL playback.
 NON_WIFI_MODES = {"1", "2", "31", "40", "41", "43", "47", "51"}
+TCP_PORT = 8899
+TCP_HEADER = b"\x18\x96\x18\x20"
+EQ_RE = re.compile(r"EQ:(bass|treble):(\d+)", re.I)
+EQ_GAP_SECS = 0.2
 
 
 class Up2StreamError(Exception):
@@ -160,6 +165,91 @@ def set_slave_mute(master_host: str, guest_host: str, muted: bool) -> bool:
         request(master_host, f"multiroom:SlaveMute:{_ip_only(guest_host)}:{flag}")
     )
     return bool(flag)
+
+
+def _tcp_packet(payload: bytes) -> bytes:
+    length = len(payload)
+    checksum = sum(payload) & 0xFFFFFFFF
+    return (
+        TCP_HEADER
+        + length.to_bytes(4, "little")
+        + checksum.to_bytes(4, "little")
+        + bytes(8)
+        + payload
+    )
+
+
+def _parse_tcp_payloads(buf: bytes) -> list[str]:
+    msgs: list[str] = []
+    i = 0
+    n = len(buf)
+    while i + 20 <= n:
+        if buf[i : i + 4] != TCP_HEADER:
+            i += 1
+            continue
+        plen = int.from_bytes(buf[i + 4 : i + 8], "little")
+        end = i + 20 + plen
+        if plen < 0 or end > n:
+            break
+        msgs.append(buf[i + 20 : end].decode("utf-8", errors="replace"))
+        i = end
+    return msgs
+
+
+def _tcp_command(host: str, payload: str, timeout: float = 2.5, wait: float = 0.7) -> list[str]:
+    ip = _ip_only(host)
+    packet = _tcp_packet(payload.encode("ascii"))
+    try:
+        with socket.create_connection((ip, TCP_PORT), timeout=timeout) as sock:
+            sock.settimeout(wait)
+            sock.sendall(packet)
+            buf = b""
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                try:
+                    chunk = sock.recv(256)
+                except TimeoutError:
+                    break
+                except socket.timeout:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                deadline = min(deadline, time.time() + 0.25)
+    except OSError as e:
+        raise Up2StreamError(f"UP2STREAM TCP unreachable: {e}") from e
+    return _parse_tcp_payloads(buf)
+
+
+def _parse_eq(payloads: list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for payload in payloads:
+        for match in EQ_RE.finditer(payload):
+            band = match.group(1).lower()
+            try:
+                value = max(0, min(10, int(match.group(2))))
+            except ValueError:
+                continue
+            out[band] = value
+    return out
+
+
+def get_eq(host: str, timeout: float = 2.5) -> dict[str, int]:
+    payloads = _tcp_command(host, "MCU+PAS+EQGet&", timeout=timeout, wait=0.8)
+    eq = _parse_eq(payloads)
+    if "bass" not in eq or "treble" not in eq:
+        raise Up2StreamError("UP2STREAM EQ not available")
+    return {"bass": eq["bass"], "treble": eq["treble"]}
+
+
+def set_eq(host: str, band: str, value: int, timeout: float = 2.5) -> int:
+    name = (band or "").strip().lower()
+    if name not in ("bass", "treble"):
+        raise ValueError("EQ band must be bass or treble")
+    v = max(0, min(10, int(value)))
+    payloads = _tcp_command(host, f"MCU+PAS+EQSet:{name}:{v:02d}&", timeout=timeout, wait=0.5)
+    parsed = _parse_eq(payloads)
+    return parsed.get(name, v)
 
 
 def get_player_status(host: str, timeout: float = 8.0) -> dict:

@@ -49,6 +49,8 @@
   const up2DevicesEl = $("up2stream-devices");
   const groupVolume = $("group-volume");
   const groupVolumeSlider = $("group-volume-slider");
+  const groupVolumeDown = $("group-volume-down");
+  const groupVolumeUp = $("group-volume-up");
   const groupVolumeValue = $("group-volume-value");
   const deviceAddForm = $("device-add");
   const deviceAddToggle = $("device-add-toggle");
@@ -83,6 +85,11 @@
   const albumSuggestActions = $("album-suggest-actions");
   const albumUseYear = $("album-use-year");
   const albumUseGenre = $("album-use-genre");
+  const albumArtCurrent = $("album-art-current");
+  const albumFindCoversBtn = $("album-find-covers");
+  const albumArtStatus = $("album-art-status");
+  const albumArtGrid = $("album-art-grid");
+  const albumCoverBust = new Map();
   const songSuggestBtn = $("song-suggest");
   const songSuggestResult = $("song-suggest-result");
   const songSuggestActions = $("song-suggest-actions");
@@ -93,6 +100,7 @@
   let songs = [];
   let editingId = null;
   const QUEUE_STORAGE_KEY = "coda-queue";
+  const NOW_PLAYING_KEY = "coda.nowPlaying";
   const QUEUE_COLLAPSED_KEY = "coda.queueCollapsed";
   let queueCollapsed = localStorage.getItem(QUEUE_COLLAPSED_KEY) === "1";
   let queue = [];
@@ -122,6 +130,8 @@
   let playerGroupHostId = "";
   let playerDevices = [];
   let editingDeviceId = null;
+  let toneOpenIds = new Set();
+  let toneSaveTimers = {};
   const REMOTE_FETCH_WAIT_MS = 6000;
   const OUTPUT_STORAGE_KEY = "coda.output";
   const SOURCE_STORAGE_KEY = "coda.source";
@@ -419,11 +429,83 @@
     groupVolume.hidden = !show;
     if (!show || groupVolumeDragging) return;
     const vol = deviceVolume(syncHostDevice());
-    groupVolumeSlider.disabled = vol == null;
+    const disabled = vol == null;
+    groupVolumeSlider.disabled = disabled;
+    groupVolumeDown.disabled = disabled;
+    groupVolumeUp.disabled = disabled;
     if (vol == null) return;
     groupVolumeSlider.value = String(vol);
     groupVolumeValue.textContent = String(vol);
     groupVolumeAnchor = vol;
+  }
+
+  function deviceHasTone(device) {
+    return Number.isFinite(Number(device && device.bass)) && Number.isFinite(Number(device && device.treble));
+  }
+
+  function toneSigned(raw) {
+    const n = Math.round(Number(raw)) - 5;
+    if (!Number.isFinite(n)) return "0";
+    return n > 0 ? `+${n}` : String(n);
+  }
+
+  function toneBandHtml(device, band) {
+    const raw = Math.max(0, Math.min(10, Math.round(Number(device[band]))));
+    const label = band === "bass" ? "Bass" : "Treble";
+    return `
+      <div class="tone-band">
+        <span class="tone-band-label">${label}</span>
+        <button type="button" class="volume-nudge" data-action="tone-nudge" data-band="${band}" data-delta="-1" aria-label="Lower ${label}">−</button>
+        <input type="range" class="volume-slider" data-action="tone-device" data-band="${band}" min="0" max="10" step="1" value="${raw}" aria-label="${label} for ${escapeHtml(device.name)}" />
+        <button type="button" class="volume-nudge" data-action="tone-nudge" data-band="${band}" data-delta="1" aria-label="Raise ${label}">+</button>
+        <span class="device-vol" data-tone-label="${band}">${toneSigned(raw)}</span>
+      </div>`;
+  }
+
+  function tonePanelHtml(device) {
+    const open = toneOpenIds.has(device.id) ? " open" : "";
+    return `
+      <details class="device-tone"${open}>
+        <summary>Tone</summary>
+        <div class="tone-bands">
+          ${toneBandHtml(device, "bass")}
+          ${toneBandHtml(device, "treble")}
+        </div>
+      </details>`;
+  }
+
+  function paintDeviceTone(id, band, value) {
+    const row = up2DevicesEl.querySelector(`[data-device-id="${id}"]`);
+    if (!row) return;
+    const slider = row.querySelector(`[data-action='tone-device'][data-band='${band}']`);
+    const label = row.querySelector(`[data-tone-label='${band}']`);
+    if (slider) slider.value = String(value);
+    if (label) label.textContent = toneSigned(value);
+  }
+
+  function queueDeviceToneSave(id, band, value) {
+    const device = playerDevices.find((d) => d.id === id);
+    if (device) device[band] = value;
+    paintDeviceTone(id, band, value);
+    const key = `${id}:${band}`;
+    clearTimeout(toneSaveTimers[key]);
+    toneSaveTimers[key] = setTimeout(() => {
+      api("/api/player/tone", {
+        method: "POST",
+        body: JSON.stringify({ device_id: id, [band]: value }),
+      }).catch((err) => setStatus(err.message, true));
+    }, 120);
+  }
+
+  function nudgeDeviceTone(id, band, delta) {
+    const device = playerDevices.find((d) => d.id === id);
+    const current = device ? Number(device[band]) : NaN;
+    const row = up2DevicesEl.querySelector(`[data-device-id="${id}"]`);
+    const slider = row && row.querySelector(`[data-action='tone-device'][data-band='${band}']`);
+    const from = Number.isFinite(current) ? current : Number(slider && slider.value);
+    if (!Number.isFinite(from)) return;
+    const next = Math.max(0, Math.min(10, Math.round(from) + delta));
+    queueDeviceToneSave(id, band, next);
   }
 
   function renderDevices() {
@@ -461,11 +543,14 @@
             </label>
             <div class="device-controls">
               <button type="button" class="btn tiny" data-action="mute-device">${muteLabel}</button>
+              <button type="button" class="volume-nudge" data-action="volume-nudge" data-delta="-1" aria-label="Quieter">−</button>
               <input type="range" class="volume-slider" data-action="volume-device" min="0" max="100" value="${vol}" step="1" aria-label="Volume for ${escapeHtml(d.name)}" />
+              <button type="button" class="volume-nudge" data-action="volume-nudge" data-delta="1" aria-label="Louder">+</button>
               <span class="device-vol">${vol}</span>
               <button type="button" class="btn tiny ghost" data-action="edit-device">Edit</button>
               <button type="button" class="btn tiny ghost" data-action="remove-device">Remove</button>
             </div>
+            ${deviceHasTone(d) ? tonePanelHtml(d) : ""}
           </div>`;
       })
       .join("");
@@ -558,9 +643,10 @@
     if (libraryTableMode === "tracks") renderRows();
     renderRadio();
     suppressQueueAdvance = false;
+    clearNowPlaying();
   }
 
-  function showNowPlaying(song) {
+  function showNowPlaying(song, { paused = false } = {}) {
     renderNowPlayingBox({
       title: song.title || "",
       album: song.album || "",
@@ -571,7 +657,7 @@
     });
     playerBar.hidden = false;
     playingId = song.id;
-    isPaused = false;
+    isPaused = paused;
     scrubbing = false;
     resetScrubber();
     if (song.duration_secs) {
@@ -583,6 +669,7 @@
     if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     placePlayerBar();
+    saveNowPlaying();
   }
 
   function queueItem(song) {
@@ -594,6 +681,7 @@
       year: song.year ?? null,
       album_id: song.album_id || null,
       cover: song.cover || null,
+      duration_secs: song.duration_secs ?? null,
     };
   }
 
@@ -607,9 +695,98 @@
         year: item.year ?? null,
         album_id: item.album_id || null,
         cover: item.cover || null,
-        duration_secs: null,
+        duration_secs: item.duration_secs ?? null,
       }
     );
+  }
+
+  function nowBoxArtSrc() {
+    const img = nowBoxArt && nowBoxArt.querySelector("img");
+    return img ? img.getAttribute("src") || "" : "";
+  }
+
+  function saveNowPlaying() {
+    const active = Boolean(playingId || currentStation || currentYoutube) && nowBox && !nowBox.hidden;
+    try {
+      if (!active) {
+        localStorage.setItem(NOW_PLAYING_KEY, JSON.stringify({ active: false }));
+        return;
+      }
+      if (currentYoutube) {
+        localStorage.setItem(
+          NOW_PLAYING_KEY,
+          JSON.stringify({
+            active: true,
+            kind: "youtube",
+            video: {
+              id: currentYoutube.id,
+              title: currentYoutube.title,
+              channel: currentYoutube.channel || "",
+              duration_secs: currentYoutube.duration_secs,
+              speakerStream: Boolean(currentYoutube.speakerStream),
+              streamStart: currentYoutube.streamStart || 0,
+              url: currentYoutube.url || "",
+            },
+          })
+        );
+        return;
+      }
+      if (currentStation) {
+        localStorage.setItem(
+          NOW_PLAYING_KEY,
+          JSON.stringify({
+            active: true,
+            kind: "radio",
+            station: {
+              id: currentStation.id || currentStation.stationuuid || "",
+              name: currentStation.name || "",
+              stream_url: currentStation.stream_url || "",
+              stationuuid: currentStation.stationuuid || null,
+              hls: Boolean(currentStation.hls),
+            },
+            card: {
+              title: nowBoxTitle.textContent || currentStation.name || "",
+              album: nowBoxAlbum.textContent || "",
+              year: nowBoxYear.textContent || "",
+              artist: nowBoxArtist.textContent || "",
+              kicker: nowBoxKicker ? nowBoxKicker.textContent : "",
+              art: nowBoxArtSrc(),
+              lookup: Boolean(radioNowQuery),
+            },
+          })
+        );
+        return;
+      }
+      localStorage.setItem(
+        NOW_PLAYING_KEY,
+        JSON.stringify({
+          active: true,
+          kind: "library",
+          songId: playingId,
+          duration_secs: remoteDurationSecs || null,
+        })
+      );
+    } catch {
+      /* storage full; session restore is best-effort */
+    }
+  }
+
+  function clearNowPlaying() {
+    try {
+      localStorage.setItem(NOW_PLAYING_KEY, JSON.stringify({ active: false }));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function loadNowPlaying() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(NOW_PLAYING_KEY) || "null");
+      if (!raw || raw.active !== true) return null;
+      return raw;
+    } catch {
+      return null;
+    }
   }
 
   function loadQueue() {
@@ -1145,13 +1322,30 @@
       .replace(/"/g, "&quot;");
   }
 
+  function coverSrc(albumId) {
+    const id = String(albumId).replace(/\D/g, "");
+    const bust = albumCoverBust.get(id);
+    return bust ? `/api/art/albums/${id}?t=${encodeURIComponent(bust)}` : `/api/art/albums/${id}`;
+  }
+
   function coverHtml(albumId, cover, size) {
     if (!albumId || cover === "missing") {
       return `<span class="art art-${size} art-empty" aria-hidden="true"></span>`;
     }
     const id = String(albumId).replace(/\D/g, "");
     if (!id) return `<span class="art art-${size} art-empty" aria-hidden="true"></span>`;
-    return `<img class="art art-${size}" alt="" src="/api/art/albums/${id}" />`;
+    return `<img class="art art-${size}" alt="" src="${coverSrc(id)}" />`;
+  }
+
+  function bumpAlbumCover(albumId, stamp) {
+    const id = String(albumId).replace(/\D/g, "");
+    if (!id) return;
+    albumCoverBust.set(id, stamp || Date.now());
+    const next = coverSrc(id);
+    document.querySelectorAll("img.art").forEach((img) => {
+      const src = img.getAttribute("src") || "";
+      if (src.includes(`/api/art/albums/${id}`)) img.src = next;
+    });
   }
 
   function placePlayerBar() {
@@ -1805,12 +1999,15 @@
     const headingArtist = collection || albumArtist;
     const year = sharedField(list.map((s) => (s.year == null ? "" : String(s.year))));
     const genre = sharedField(list.map((s) => (s.genre || "").trim()));
-    albumEditState = { id: String(albumId), album, albumArtist, year, genre };
+    const cover = list[0].cover || null;
+    albumEditState = { id: String(albumId), album, albumArtist, year, genre, cover };
     albumEditLabel.textContent = `${headingArtist ? `${headingArtist} — ` : ""}${album} · ${list.length} tracks`;
     albumEditTitle.value = album;
     albumEditArtist.value = albumArtist;
     albumEditYear.value = year;
     albumEditGenre.value = genre;
+    renderAlbumArtCurrent(albumId, cover);
+    clearAlbumArtPicker();
     clearAlbumSuggest();
     if (collection) {
       albumEditShelf.hidden = false;
@@ -1838,6 +2035,116 @@
     albumUseYear.hidden = true;
     albumUseGenre.hidden = true;
   }
+
+  function clearAlbumArtPicker() {
+    albumArtStatus.hidden = true;
+    albumArtStatus.textContent = "";
+    albumArtGrid.hidden = true;
+    albumArtGrid.innerHTML = "";
+  }
+
+  function renderAlbumArtCurrent(albumId, cover) {
+    albumArtCurrent.innerHTML = coverHtml(albumId, cover, "pick");
+  }
+
+  function artCandidateCaption(item) {
+    const parts = [];
+    const types = (item.types || []).filter(Boolean).join(", ");
+    if (types) parts.push(types);
+    if (item.year) parts.push(String(item.year));
+    if (item.country) parts.push(item.country);
+    return parts.join(" · ");
+  }
+
+  function artCandidateRelease(item) {
+    return [item.artist, item.release].filter(Boolean).join(" — ");
+  }
+
+  function renderArtCandidates(candidates) {
+    albumArtGrid.innerHTML = candidates
+      .map((item) => {
+        const source = escapeHtml(item.source || "");
+        const releaseId = escapeHtml(item.release_id || "");
+        const imageId = escapeHtml(item.image_id == null ? "" : String(item.image_id));
+        const thumb = escapeHtml(item.thumb || "");
+        const caption = escapeHtml(artCandidateCaption(item));
+        const release = escapeHtml(artCandidateRelease(item));
+        return `<button type="button" class="art-candidate" data-source="${source}" data-release-id="${releaseId}" data-image-id="${imageId}">
+          <img alt="" src="${thumb}" />
+          <span class="art-candidate-caption">${caption || "Cover"}</span>
+          <span class="art-candidate-release">${release}</span>
+        </button>`;
+      })
+      .join("");
+    albumArtGrid.hidden = !candidates.length;
+  }
+
+  albumFindCoversBtn.addEventListener("click", async () => {
+    if (!albumEditState) return;
+    albumFindCoversBtn.disabled = true;
+    albumArtStatus.hidden = false;
+    albumArtStatus.textContent = "Looking up covers…";
+    albumArtGrid.hidden = true;
+    albumArtGrid.innerHTML = "";
+    try {
+      const params = new URLSearchParams({
+        album: albumEditTitle.value.trim(),
+        album_artist: albumEditArtist.value.trim(),
+      });
+      const data = await api(`/api/library/albums/${albumEditState.id}/art/candidates?${params}`);
+      const candidates = data.candidates || [];
+      renderArtCandidates(candidates);
+      if (!candidates.length) {
+        albumArtStatus.textContent = data.failed
+          ? "Cover Art Archive could not be reached."
+          : "No covers found.";
+      } else if (data.failed) {
+        albumArtStatus.textContent = `${candidates.length} cover${candidates.length === 1 ? "" : "s"}. Some lookups failed.`;
+      } else {
+        albumArtStatus.textContent = `${candidates.length} cover${candidates.length === 1 ? "" : "s"}. Click one to use it.`;
+      }
+    } catch (err) {
+      albumArtStatus.textContent = err.message;
+    } finally {
+      albumFindCoversBtn.disabled = false;
+    }
+  });
+
+  albumArtGrid.addEventListener("click", async (event) => {
+    const btn = event.target.closest(".art-candidate");
+    if (!btn || !albumEditState) return;
+    const source = btn.dataset.source || "";
+    const body = { source };
+    if (source === "caa") {
+      body.release_id = btn.dataset.releaseId || "";
+      body.image_id = btn.dataset.imageId || "";
+    }
+    albumArtGrid.querySelectorAll(".art-candidate").forEach((el) => {
+      el.disabled = true;
+    });
+    albumArtStatus.hidden = false;
+    albumArtStatus.textContent = "Saving cover…";
+    try {
+      const data = await api(`/api/library/albums/${albumEditState.id}/art`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      albumEditState.cover = "present";
+      bumpAlbumCover(albumEditState.id, data.t);
+      renderAlbumArtCurrent(albumEditState.id, "present");
+      albumArtGrid.querySelectorAll(".art-candidate").forEach((el) => {
+        el.classList.toggle("is-selected", el === btn);
+      });
+      albumArtStatus.textContent = "Cover saved.";
+      await loadSongs();
+    } catch (err) {
+      albumArtStatus.textContent = err.message;
+    } finally {
+      albumArtGrid.querySelectorAll(".art-candidate").forEach((el) => {
+        el.disabled = false;
+      });
+    }
+  });
 
   function albumSuggestLine(data) {
     const who = [data.release, data.artist].filter(Boolean).join(" — ");
@@ -2120,42 +2427,51 @@
   });
 
 
-  $("btn-pause").addEventListener("click", async () => {
-    if (currentStation) {
-      try {
-        if (playbackPaused()) {
-          if (outputIsRemote()) {
-            await api("/api/player/resume", { method: "POST", body: "{}" });
-          } else {
-            await player.play();
-          }
-          isPaused = false;
-        } else {
-          if (outputIsRemote()) {
-            await api("/api/player/pause", { method: "POST", body: "{}" });
-          } else {
-            player.pause();
-          }
-          isPaused = true;
-        }
-        syncPauseButton();
-      } catch (err) {
-        setStatus(err.message, true);
-      }
+  async function resumeOrRestart() {
+    if (outputIsRemote() && remotePollTimer) {
+      await api("/api/player/resume", { method: "POST", body: "{}" });
+      ignoreRemoteStopUntil = Date.now() + 2000;
+      startRemotePoll();
+      isPaused = false;
       return;
     }
-    if (!playingId && !currentYoutube) return;
+    if (currentStation) {
+      if (!outputIsRemote() && player.getAttribute("src")) {
+        await player.play();
+        isPaused = false;
+        return;
+      }
+      await playStation(currentStation);
+      return;
+    }
+    if (currentYoutube) {
+      if (!outputIsRemote() && player.getAttribute("src")) {
+        await player.play();
+        isPaused = false;
+        return;
+      }
+      const url = currentYoutube.url || (currentYoutube.id
+        ? `https://www.youtube.com/watch?v=${encodeURIComponent(currentYoutube.id)}`
+        : "");
+      if (url) await playYoutube(url);
+      return;
+    }
+    if (playingId) {
+      if (!outputIsRemote() && player.getAttribute("src")) {
+        await player.play();
+        isPaused = false;
+        return;
+      }
+      const song = songById(playingId) || (queueIndex >= 0 ? songFromQueueItem(queue[queueIndex]) : null);
+      if (song) await playSong(song);
+    }
+  }
+
+  $("btn-pause").addEventListener("click", async () => {
     try {
       if (playbackPaused()) {
-        if (outputIsRemote()) {
-          await api("/api/player/resume", { method: "POST", body: "{}" });
-          ignoreRemoteStopUntil = Date.now() + 2000;
-          startRemotePoll();
-        } else {
-          await player.play();
-        }
-        isPaused = false;
-      } else {
+        await resumeOrRestart();
+      } else if (currentStation || playingId || currentYoutube) {
         if (outputIsRemote()) {
           await api("/api/player/pause", { method: "POST", body: "{}" });
         } else {
@@ -2270,6 +2586,7 @@
       currentYoutube = null;
       isPaused = false;
       syncPauseButton();
+      clearNowPlaying();
       if (queue.length) setNowPlayingLabel(`${queue.length} queued`);
       else {
         setNowPlayingLabel("");
@@ -2378,6 +2695,30 @@
     if (label) label.textContent = String(volume);
   }
 
+  function queueDeviceVolumeSave(id, volume) {
+    const device = playerDevices.find((d) => d.id === id);
+    if (device) device.volume = volume;
+    paintDeviceVolume(id, volume);
+    clearTimeout(volumeSaveTimers[id]);
+    volumeSaveTimers[id] = setTimeout(() => {
+      api("/api/player/volume", {
+        method: "POST",
+        body: JSON.stringify({ device_id: id, volume }),
+      }).catch((err) => setStatus(err.message, true));
+    }, 120);
+  }
+
+  function nudgeDeviceVolume(id, delta) {
+    const device = playerDevices.find((d) => d.id === id);
+    const current = device ? deviceVolume(device) : null;
+    const row = up2DevicesEl.querySelector(`[data-device-id="${id}"]`);
+    const slider = row && row.querySelector("[data-action='volume-device']");
+    const from = current != null ? current : Number(slider && slider.value);
+    if (!Number.isFinite(from)) return;
+    const next = Math.max(0, Math.min(100, Math.round(from) + delta));
+    queueDeviceVolumeSave(id, next);
+  }
+
   function queueGroupVolumeSave() {
     clearTimeout(groupVolumeSaveTimer);
     groupVolumeSaveTimer = setTimeout(() => {
@@ -2444,6 +2785,19 @@
   });
   groupVolumeSlider.addEventListener("input", onGroupVolumeInput);
 
+  function nudgeGroupVolume(delta) {
+    if (groupVolumeSlider.disabled) return;
+    const current = Number(groupVolumeSlider.value);
+    if (!Number.isFinite(current)) return;
+    const next = Math.max(0, Math.min(100, Math.round(current) + delta));
+    if (next === current) return;
+    groupVolumeSlider.value = String(next);
+    onGroupVolumeInput();
+  }
+
+  groupVolumeDown.addEventListener("click", () => nudgeGroupVolume(-1));
+  groupVolumeUp.addEventListener("click", () => nudgeGroupVolume(1));
+
   up2DevicesEl.addEventListener("pointerdown", (e) => {
     const slider = e.target.closest("[data-action='volume-device']");
     if (!slider) return;
@@ -2457,23 +2811,35 @@
     volumeDraggingId = null;
   });
 
+  up2DevicesEl.addEventListener("toggle", (e) => {
+    const details = e.target.closest("details.device-tone");
+    if (!details || !up2DevicesEl.contains(details)) return;
+    const row = details.closest("[data-device-id]");
+    const id = row && row.dataset.deviceId;
+    if (!id) return;
+    if (details.open) toneOpenIds.add(id);
+    else toneOpenIds.delete(id);
+  }, true);
+
   up2DevicesEl.addEventListener("input", (e) => {
+    const toneSlider = e.target.closest("[data-action='tone-device']");
+    if (toneSlider) {
+      const row = toneSlider.closest("[data-device-id]");
+      const band = toneSlider.getAttribute("data-band");
+      const value = Number(toneSlider.value);
+      if (row && (band === "bass" || band === "treble") && Number.isFinite(value)) {
+        queueDeviceToneSave(row.dataset.deviceId, band, value);
+      }
+      return;
+    }
     const slider = e.target.closest("[data-action='volume-device']");
     if (!slider) return;
     const row = slider.closest("[data-device-id]");
     if (!row) return;
     const id = row.dataset.deviceId;
-    const label = row.querySelector(".device-vol");
-    if (label) label.textContent = slider.value;
-    const device = playerDevices.find((d) => d.id === id);
-    if (device) device.volume = Number(slider.value);
-    clearTimeout(volumeSaveTimers[id]);
-    volumeSaveTimers[id] = setTimeout(() => {
-      api("/api/player/volume", {
-        method: "POST",
-        body: JSON.stringify({ device_id: id, volume: Number(slider.value) }),
-      }).catch((err) => setStatus(err.message, true));
-    }, 120);
+    const volume = Number(slider.value);
+    if (!Number.isFinite(volume)) return;
+    queueDeviceVolumeSave(id, volume);
   });
 
   up2DevicesEl.addEventListener("change", async (e) => {
@@ -2552,7 +2918,16 @@
     const action = btn.dataset.action;
     const device = playerDevices.find((d) => d.id === id);
     try {
-      if (action === "mute-device" && device) {
+      if (action === "volume-nudge") {
+        const delta = Number(btn.dataset.delta);
+        if (id && Number.isFinite(delta)) nudgeDeviceVolume(id, delta);
+      } else if (action === "tone-nudge") {
+        const delta = Number(btn.dataset.delta);
+        const band = btn.dataset.band;
+        if (id && Number.isFinite(delta) && (band === "bass" || band === "treble")) {
+          nudgeDeviceTone(id, band, delta);
+        }
+      } else if (action === "mute-device" && device) {
         const data = await api("/api/player/mute", {
           method: "POST",
           body: JSON.stringify({ device_id: id, mute: !device.mute }),
@@ -3054,6 +3429,7 @@
         ? `<img class="art art-now" alt="" src="${escapeHtml(track.art)}" />`
         : emptyNowArt(),
     });
+    saveNowPlaying();
     const line = [track.artist, track.title].filter(Boolean).join(" — ");
     if (line) setStatus(line);
   }
@@ -3113,6 +3489,7 @@
     timeDuration.textContent = "";
     syncPauseButton();
     renderRadio();
+    saveNowPlaying();
     if (!outputIsRemote()) {
       player.src = data.stream_url;
       await player.play();
@@ -3173,7 +3550,7 @@
     youtubeStatus.classList.toggle("is-error", isError);
   }
 
-  function showYoutubeNowPlaying(video) {
+  function showYoutubeNowPlaying(video, { paused = false } = {}) {
     const label = video.channel ? `${video.channel} — ${video.title}` : video.title;
     setNowPlayingLabel(label);
     const videoId = String(video.id || "").replace(/[^A-Za-z0-9_-]/g, "");
@@ -3186,7 +3563,7 @@
     });
     playerBar.hidden = false;
     playingId = null;
-    isPaused = false;
+    isPaused = paused;
     scrubbing = false;
     resetScrubber();
     if (video.duration_secs) {
@@ -3198,6 +3575,7 @@
     if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     renderRadio();
+    saveNowPlaying();
   }
 
   async function playYoutube(url) {
@@ -3234,6 +3612,7 @@
         duration_secs: data.duration_secs,
         speakerStream: Boolean(data.speaker_stream),
         streamStart: 0,
+        url,
       };
       currentStation = null;
       showYoutubeNowPlaying(currentYoutube);
@@ -3267,12 +3646,107 @@
     });
   });
 
+  function restoreLibraryNowPlaying(saved) {
+    if (saved.songId) {
+      const idx = queue.findIndex((item) => item.id === saved.songId);
+      if (idx >= 0 && idx !== queueIndex) {
+        queueIndex = idx;
+        saveQueue();
+      } else if (idx >= 0) {
+        queueIndex = idx;
+      }
+    }
+    if (queueIndex < 0 || queueIndex >= queue.length) return false;
+    const song = songFromQueueItem(queue[queueIndex]);
+    if (saved.duration_secs && !song.duration_secs) song.duration_secs = saved.duration_secs;
+    queueActivated = true;
+    showNowPlaying(song, { paused: true });
+    return true;
+  }
+
+  function restoreRadioNowPlaying(saved) {
+    const station = saved.station;
+    if (!station || !station.stream_url) return false;
+    currentStation = station;
+    playingId = null;
+    isPaused = true;
+    const card = saved.card || {};
+    if (card.lookup && card.artist && card.title) {
+      radioNowQuery = { artist: card.artist, title: card.title, station: station.name || "" };
+    }
+    renderNowPlayingBox({
+      title: card.title || station.name || "",
+      album: card.album || "",
+      year: card.year || "",
+      artist: card.artist || "",
+      kicker: card.kicker || station.name || "Now Playing",
+      lookup: Boolean(card.lookup),
+      artHtml: card.art
+        ? `<img class="art art-now" alt="" src="${escapeHtml(card.art)}" />`
+        : emptyNowArt(),
+    });
+    playerBar.hidden = false;
+    scrubber.disabled = true;
+    timeElapsed.textContent = "LIVE";
+    timeDuration.textContent = "";
+    syncPauseButton();
+    renderRadio();
+    placePlayerBar();
+    return true;
+  }
+
+  function restoreYoutubeNowPlaying(saved) {
+    const video = saved.video;
+    if (!video || !video.id) return false;
+    currentYoutube = video;
+    currentStation = null;
+    showYoutubeNowPlaying(video, { paused: true });
+    return true;
+  }
+
+  async function reattachRemotePlayback() {
+    if (!outputIsRemote()) return;
+    if (!playingId && !currentStation && !currentYoutube) return;
+    let data;
+    try {
+      data = await api("/api/player/playback");
+    } catch {
+      return;
+    }
+    const status = String(data.status || "stop").toLowerCase();
+    if (status !== "play" && status !== "pause" && status !== "loading") return;
+    const songId = data.song_id || "";
+    if (playingId && songId && songId !== playingId) return;
+    isPaused = status !== "play";
+    ignoreRemoteStopUntil = Date.now() + 4000;
+    remotePlayStartedAt = Date.now();
+    if (currentStation) {
+      if (!isPaused) startRadioNowPlaying(currentStation);
+    } else {
+      startRemotePoll();
+    }
+    syncPauseButton();
+    updateRowPlayButtons();
+  }
+
+  function restoreSession() {
+    const saved = loadNowPlaying();
+    let restored = false;
+    if (saved) {
+      if (saved.kind === "radio") restored = restoreRadioNowPlaying(saved);
+      else if (saved.kind === "youtube") restored = restoreYoutubeNowPlaying(saved);
+      else restored = restoreLibraryNowPlaying(saved);
+    }
+    if (!restored && queue.length) {
+      playerBar.hidden = false;
+      placePlayerBar();
+    }
+    if (restored) reattachRemotePlayback().catch(() => {});
+  }
+
   loadQueue();
   renderQueue();
-  if (queue.length) {
-    setNowPlayingLabel(`${queue.length} queued`);
-    playerBar.hidden = false;
-  }
+  restoreSession();
   loadRadioFavorites().catch((err) => showRadioStatus(err.message, true));
   loadToBuy().catch((err) => showRadioStatus(err.message, true));
   loadSongs();

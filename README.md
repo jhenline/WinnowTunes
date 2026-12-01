@@ -99,7 +99,7 @@ These live in the options menu.
 
 **Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Look up on MusicBrainz** fills the song form with a year and matching recordings, and **Suggest from MusicBrainz** does the same for an album year and genre. Neither writes until **Save & verify**. **Verify** accepts the current year without changing it. A song with no year cannot be verified.
 
-Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`.
+Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`. **Edit album** can **Find covers** and pick a Cover Art Archive or local picture. That replaces the cached cover and overwrites `folder.jpg` immediately. Fetch art does not replace a cover that is already saved.
 
 ### Confidence
 

@@ -9,6 +9,7 @@ the directory does not already have a cover file.
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import sys
@@ -19,7 +20,7 @@ import urllib.request
 from collections import Counter
 
 from catalog import album_art_jobs, set_album_cover
-from music_lib import MUSIC_DIR, ROOT, collection_name, shelf_label
+from music_lib import MUSIC_DIR, ROOT, collection_name, parse_year, shelf_label
 from year_lookup import MusicBrainzClient, artist_query_variants, normalize_mb_text
 
 ART_DIR = os.path.join(ROOT, "art")
@@ -48,6 +49,19 @@ _SKIP_ARTISTS = {"soundtracks", "soundtrack", "various", "various artists"}
 _AUDIO_EXT = {".mp3", ".flac"}
 _MAX_IMAGE_BYTES = 8_000_000
 _CAA_ROOT = "https://coverartarchive.org"
+_PICKER_RELEASES = 8
+_PICKER_OTHER_IMAGES = 3
+_ALLOWED_IMAGE_HOSTS = frozenset({"coverartarchive.org", "archive.org"})
+
+
+class _LimitedRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed_image_url(newurl):
+            raise urllib.error.URLError("blocked redirect host")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_IMAGE_OPENER = urllib.request.build_opener(_LimitedRedirect)
 
 
 def art_path(album_id: int) -> str:
@@ -96,6 +110,464 @@ def fill_album_art(
             }
         )
     return {"found": found, "missing": missing, "failed": failed, "albums": albums}
+
+
+def list_art_candidates(
+    album_id: int,
+    *,
+    mb: MusicBrainzClient,
+    title: str | None = None,
+    artist: str | None = None,
+) -> dict:
+    """Return local and Cover Art Archive choices for one album."""
+    with _ART_LOCK:
+        return _list_candidates_locked(album_id, mb=mb, title=title, artist=artist)
+
+
+def apply_art_candidate(
+    album_id: int,
+    *,
+    mb: MusicBrainzClient,
+    source: str,
+    release_id: str | None = None,
+    image_id: str | int | None = None,
+) -> dict:
+    """Write a chosen cover to the cache and overwrite folder.jpg."""
+    with _ART_LOCK:
+        return _apply_candidate_locked(
+            album_id,
+            mb=mb,
+            source=source,
+            release_id=release_id,
+            image_id=image_id,
+        )
+
+
+def local_art_preview(album_id: int, source: str) -> dict:
+    """JPEG path or bytes for a local picker thumbnail."""
+    with _ART_LOCK:
+        return _preview_locked(album_id, source)
+
+
+def _list_candidates_locked(
+    album_id: int,
+    *,
+    mb: MusicBrainzClient,
+    title: str | None,
+    artist: str | None,
+) -> dict:
+    jobs = album_art_jobs(album_id)
+    if not jobs:
+        return {"status": "missing", "candidates": [], "failed": False}
+    job = jobs[0]
+    search_title = (title or "").strip() or job["title"]
+    search_artist = (artist or "").strip() or job["artist"]
+    candidates = _local_candidates(album_id, job)
+    remote, failed = _remote_candidates(
+        job, mb=mb, title=search_title, artist=search_artist
+    )
+    candidates.extend(remote)
+    return {"status": "ok", "candidates": candidates, "failed": failed}
+
+
+def _preview_locked(album_id: int, source: str) -> dict:
+    jobs = album_art_jobs(album_id)
+    if not jobs:
+        return {"status": "missing"}
+    job = jobs[0]
+    kind = (source or "").strip().lower()
+    if kind == "cache":
+        path = art_path(album_id)
+        if os.path.isfile(path):
+            return {"status": "present", "path": path}
+        return {"status": "missing"}
+    if kind == "sidecar":
+        sidecar = _sidecar_for_paths(job["paths"])
+        jpeg = _to_jpeg(_read_file(sidecar)) if sidecar else None
+        if jpeg:
+            return {"status": "present", "data": jpeg}
+        return {"status": "missing"}
+    if kind == "embedded":
+        for path in job["paths"]:
+            jpeg = _to_jpeg(_embedded_bytes(path))
+            if jpeg:
+                return {"status": "present", "data": jpeg}
+        return {"status": "missing"}
+    return {"status": "invalid"}
+
+
+def _apply_candidate_locked(
+    album_id: int,
+    *,
+    mb: MusicBrainzClient,
+    source: str,
+    release_id: str | None,
+    image_id: str | int | None,
+) -> dict:
+    jobs = album_art_jobs(album_id)
+    if not jobs:
+        return {"status": "missing"}
+    job = jobs[0]
+    kind = (source or "").strip().lower()
+    image = None
+    if kind == "cache":
+        image = _to_jpeg(_read_file(art_path(album_id)))
+    elif kind == "sidecar":
+        sidecar = _sidecar_for_paths(job["paths"])
+        image = _to_jpeg(_read_file(sidecar)) if sidecar else None
+    elif kind == "embedded":
+        for path in job["paths"]:
+            image = _to_jpeg(_embedded_bytes(path))
+            if image:
+                break
+    elif kind == "caa":
+        image, err = _caa_image_bytes(mb, release_id, image_id)
+        if err == "invalid":
+            return {"status": "invalid", "error": "Choose a Cover Art Archive image"}
+        if err == "failed":
+            return {"status": "failed", "error": "Could not download that cover"}
+        if err == "missing":
+            return {"status": "invalid", "error": "That cover is no longer available"}
+    else:
+        return {"status": "invalid", "error": "Unknown cover source"}
+    if not image:
+        return {"status": "failed", "error": "Could not read that cover"}
+    cache = art_path(album_id)
+    try:
+        _write_bytes(cache, image)
+    except OSError as exc:
+        print(f"  [art] could not write cache: {exc}", file=sys.stderr)
+        return {"status": "failed", "error": "Could not save that cover"}
+    _maybe_write_folder(job["paths"], image, None, overwrite=True)
+    set_album_cover(album_id, "present")
+    try:
+        stamp = int(os.path.getmtime(cache))
+    except OSError:
+        stamp = None
+    print(f"  [art] {job['artist']} — {job['title']}: picked {kind}", file=sys.stderr)
+    return {"status": "present", "path": cache, "source": kind, "t": stamp}
+
+
+def _local_candidates(album_id: int, job: dict) -> list[dict]:
+    out: list[dict] = []
+    cache = art_path(album_id)
+    if os.path.isfile(cache):
+        out.append(
+            _candidate(
+                source="cache",
+                thumb=f"/api/library/albums/{album_id}/art/preview?source=cache",
+                types=["Current"],
+                release=job["title"],
+                artist=job["artist"],
+            )
+        )
+    sidecar = _sidecar_for_paths(job["paths"])
+    if sidecar:
+        out.append(
+            _candidate(
+                source="sidecar",
+                thumb=f"/api/library/albums/{album_id}/art/preview?source=sidecar",
+                types=[_sidecar_label(sidecar)],
+                release=job["title"],
+                artist=job["artist"],
+            )
+        )
+    for path in job["paths"]:
+        if not _embedded_bytes(path):
+            continue
+        out.append(
+            _candidate(
+                source="embedded",
+                thumb=f"/api/library/albums/{album_id}/art/preview?source=embedded",
+                types=["Embedded"],
+                release=job["title"],
+                artist=job["artist"],
+            )
+        )
+        break
+    return out
+
+
+def _remote_candidates(
+    job: dict,
+    *,
+    mb: MusicBrainzClient,
+    title: str,
+    artist: str,
+) -> tuple[list[dict], bool]:
+    out: list[dict] = []
+    failed = False
+    soundtrack = _is_soundtrack(artist or job["artist"], job["paths"])
+    releases = _search_releases(
+        mb, title, artist, soundtrack=soundtrack, collect_all=True
+    )
+    if releases is None:
+        failed = True
+        releases = []
+
+    ordered: list[dict] = []
+    seen: set[str] = set()
+    for mbid in _release_mbids(job["paths"])[:3]:
+        if mbid in seen:
+            continue
+        seen.add(mbid)
+        meta = _release_from_list(releases, mbid)
+        if meta is None:
+            looked, look_failed = _lookup_release_meta(mb, mbid)
+            if look_failed:
+                failed = True
+            meta = looked or {"id": mbid, "title": title}
+        ordered.append(meta)
+    for release in releases:
+        mbid = _clean_mbid(str(release.get("id") or ""))
+        if not mbid or mbid in seen:
+            continue
+        seen.add(mbid)
+        ordered.append(release)
+        if len(ordered) >= _PICKER_RELEASES:
+            break
+
+    for release in ordered:
+        mbid = _clean_mbid(str(release.get("id") or ""))
+        if not mbid:
+            continue
+        images, img_failed = _caa_images(mb, mbid)
+        if img_failed:
+            failed = True
+            continue
+        caption = _release_caption(release, fallback_title=title, fallback_artist=artist)
+        for image in _pick_caa_images(images):
+            cand = _caa_candidate(mbid, image, caption)
+            if cand:
+                out.append(cand)
+    return out, failed
+
+
+def _candidate(
+    *,
+    source: str,
+    thumb: str,
+    types: list[str],
+    release: str,
+    artist: str,
+    year: int | None = None,
+    country: str = "",
+    release_id: str | None = None,
+    image_id: str | None = None,
+) -> dict:
+    item = {
+        "id": source if source != "caa" else f"caa:{release_id}:{image_id}",
+        "source": source,
+        "thumb": thumb,
+        "types": types,
+        "release": release or "",
+        "artist": artist or "",
+        "year": year,
+        "country": country or "",
+    }
+    if release_id:
+        item["release_id"] = release_id
+    if image_id:
+        item["image_id"] = image_id
+    return item
+
+
+def _sidecar_label(path: str) -> str:
+    name = os.path.basename(path).lower()
+    if name.startswith("folder"):
+        return "Folder"
+    if name.startswith("cover"):
+        return "Cover"
+    return "Front"
+
+
+def _release_from_list(releases: list[dict], mbid: str) -> dict | None:
+    for release in releases:
+        if _clean_mbid(str(release.get("id") or "")) == mbid:
+            return release
+    return None
+
+
+def _lookup_release_meta(mb: MusicBrainzClient, mbid: str) -> tuple[dict | None, bool]:
+    data = mb._get_json(
+        f"https://musicbrainz.org/ws/2/release/{mbid}?inc=artist-credits&fmt=json"
+    )
+    if data is None:
+        return None, True
+    if not isinstance(data, dict):
+        return None, False
+    return data, False
+
+
+def _release_caption(release: dict, *, fallback_title: str, fallback_artist: str) -> dict:
+    return {
+        "release": (release.get("title") or "").strip() or fallback_title,
+        "artist": _credit_name(release) or fallback_artist,
+        "year": parse_year(release.get("date")),
+        "country": (release.get("country") or "").strip(),
+    }
+
+
+def _credit_name(release: dict) -> str:
+    parts: list[str] = []
+    for item in release.get("artist-credit") or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("name") or (item.get("artist") or {}).get("name") or ""
+        parts.append(str(name))
+        parts.append(str(item.get("joinphrase") or ""))
+    return "".join(parts).strip()
+
+
+def _caa_images(mb: MusicBrainzClient, mbid: str) -> tuple[list[dict], bool]:
+    data, status = _caa_release_json(mb, mbid)
+    if status == "failed":
+        return [], True
+    if status == "miss" or not data:
+        return [], False
+    images = data.get("images") or []
+    return [image for image in images if isinstance(image, dict)], False
+
+
+def _pick_caa_images(images: list[dict]) -> list[dict]:
+    fronts: list[dict] = []
+    others: list[dict] = []
+    for image in images:
+        types = _image_types(image)
+        if image.get("front") or "Front" in types:
+            fronts.append(image)
+        else:
+            others.append(image)
+    return fronts + others[:_PICKER_OTHER_IMAGES]
+
+
+def _image_types(image: dict) -> list[str]:
+    raw = image.get("types") or []
+    types = [str(item).strip() for item in raw if str(item).strip()]
+    if not types and image.get("front"):
+        return ["Front"]
+    return types
+
+
+def _caa_candidate(release_id: str, image: dict, caption: dict) -> dict | None:
+    image_id = image.get("id")
+    if image_id is None or str(image_id).strip() == "":
+        return None
+    thumb = _caa_thumb_url(image)
+    if not thumb:
+        return None
+    return _candidate(
+        source="caa",
+        thumb=thumb,
+        types=_image_types(image) or ["Cover"],
+        release=caption.get("release") or "",
+        artist=caption.get("artist") or "",
+        year=caption.get("year"),
+        country=caption.get("country") or "",
+        release_id=release_id,
+        image_id=str(image_id),
+    )
+
+
+def _caa_thumb_url(image: dict) -> str | None:
+    thumbs = image.get("thumbnails") or {}
+    for key in ("250", "small", "500", "1200", "large"):
+        url = _https_url(str(thumbs.get(key) or ""))
+        if url and _allowed_image_url(url):
+            return url
+    url = _https_url(str(image.get("image") or ""))
+    if url and _allowed_image_url(url):
+        return url
+    return None
+
+
+def _caa_image_bytes(
+    mb: MusicBrainzClient,
+    release_id: str | None,
+    image_id: str | int | None,
+) -> tuple[bytes | None, str]:
+    mbid = _clean_mbid(str(release_id or ""))
+    if not mbid or image_id is None or str(image_id).strip() == "":
+        return None, "invalid"
+    data, status = _caa_release_json(mb, mbid)
+    if status == "failed":
+        return None, "failed"
+    if status == "miss" or not data:
+        return None, "missing"
+    wanted = str(image_id)
+    match = None
+    for image in data.get("images") or []:
+        if isinstance(image, dict) and str(image.get("id")) == wanted:
+            match = image
+            break
+    if not match:
+        return None, "missing"
+    thumbs = match.get("thumbnails") or {}
+    urls: list[str] = []
+    for raw in (match.get("image"), thumbs.get("1200"), thumbs.get("large"), thumbs.get("500")):
+        url = _https_url(str(raw or ""))
+        if url and _allowed_image_url(url) and url not in urls:
+            urls.append(url)
+    network_failed = False
+    for url in urls:
+        fetched = _download_image(mb, url)
+        if fetched is None:
+            network_failed = True
+            continue
+        if not fetched:
+            continue
+        jpeg = _to_jpeg(fetched)
+        if jpeg:
+            return jpeg, "ok"
+    return None, "failed" if network_failed else "missing"
+
+
+def _caa_release_json(mb: MusicBrainzClient, mbid: str) -> tuple[dict | None, str]:
+    mb.pace()
+    req = urllib.request.Request(
+        f"{_CAA_ROOT}/release/{mbid}",
+        headers={"User-Agent": "Coda/1.0 (local; album_art.py)", "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict):
+                return data, "ok"
+            return None, "failed"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 404):
+            return None, "miss"
+        print(f"  [art] HTTP {exc.code}: {req.full_url}", file=sys.stderr)
+        return None, "failed"
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        json.JSONDecodeError,
+        ConnectionError,
+        OSError,
+    ) as exc:
+        print(f"  [art] request failed: {exc}", file=sys.stderr)
+        return None, "failed"
+
+
+def _https_url(url: str) -> str:
+    url = (url or "").strip()
+    if url.startswith("http://"):
+        return "https://" + url[7:]
+    return url
+
+
+def _allowed_image_url(url: str) -> bool:
+    try:
+        parsed = urllib.parse.urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host in _ALLOWED_IMAGE_HOSTS:
+        return True
+    return host.endswith(".archive.org")
 
 
 def _ensure_locked(album_id: int, *, mb: MusicBrainzClient, force: bool) -> dict:
@@ -217,13 +689,20 @@ def _caa_front(mb: MusicBrainzClient, kind: str, mbid: str) -> tuple[bytes | Non
 
 def _download_image(mb: MusicBrainzClient, url: str) -> bytes | None:
     """Image bytes, b"" for a confirmed miss, or None when the request failed."""
+    url = _https_url(url)
+    if not _allowed_image_url(url):
+        print(f"  [art] blocked url: {url}", file=sys.stderr)
+        return None
     mb.pace()
     req = urllib.request.Request(
         url,
         headers={"User-Agent": "Coda/1.0 (local; album_art.py)", "Accept": "image/*"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
+        with _IMAGE_OPENER.open(req, timeout=45) as resp:
+            if not _allowed_image_url(resp.geturl()):
+                print(f"  [art] blocked url: {resp.geturl()}", file=sys.stderr)
+                return None
             data = _read_limited(resp)
             if data is None:
                 return None
@@ -257,6 +736,7 @@ def _search_releases(
     artist: str,
     *,
     soundtrack: bool,
+    collect_all: bool = False,
 ) -> list[dict] | None:
     queries: list[str] = []
     for phrase in _title_phrases(title):
@@ -288,7 +768,9 @@ def _search_releases(
                 continue
             seen.add(release_id)
             found.append(release)
-        if found:
+        if found and not collect_all:
+            break
+        if collect_all and len(found) >= 25:
             break
     if not any_ok and not found:
         return None
@@ -426,14 +908,20 @@ def _find_sidecar(directory: str) -> str | None:
     return None
 
 
-def _maybe_write_folder(paths: list[str], jpeg: bytes, sidecar: str | None) -> None:
-    if sidecar:
+def _maybe_write_folder(
+    paths: list[str],
+    jpeg: bytes,
+    sidecar: str | None,
+    *,
+    overwrite: bool = False,
+) -> None:
+    if sidecar and not overwrite:
         return
     directory = _exclusive_album_dir(paths)
     if not directory:
         return
     dest = os.path.join(directory, "folder.jpg")
-    if os.path.exists(dest):
+    if os.path.exists(dest) and not overwrite:
         return
     try:
         _write_bytes(dest, jpeg)

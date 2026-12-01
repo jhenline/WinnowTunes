@@ -26,7 +26,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
-from album_art import ensure_album_art, fill_album_art
+from album_art import (
+    apply_art_candidate,
+    ensure_album_art,
+    fill_album_art,
+    list_art_candidates,
+    local_art_preview,
+)
 from combined_lookup import run_combined_lookup
 from csv_match import find_best_match, match_csv_rows, matches_to_csv, parse_query_rows
 from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre, suggest_album
@@ -76,7 +82,7 @@ from music_lib import (
     utc_now_iso,
 )
 from openai_lookup import about_track, openai_configured
-from up2stream import Up2StreamError, join_group, normalize_host, playback_snapshot, slave_list
+from up2stream import EQ_GAP_SECS, Up2StreamError, get_eq, join_group, normalize_host, playback_snapshot, set_eq, slave_list
 from up2stream import pause as up2_pause
 from up2stream import play as up2_play
 from up2stream import resume as up2_resume
@@ -181,6 +187,12 @@ class AlbumSuggestBody(BaseModel):
     album_artist: str | None = None
 
 
+class AlbumArtPickBody(BaseModel):
+    source: Literal["cache", "sidecar", "embedded", "caa"]
+    release_id: str | None = None
+    image_id: str | int | None = None
+
+
 class SongSuggestBody(BaseModel):
     artist: str = ""
     title: str = ""
@@ -229,6 +241,12 @@ class PlayerVolumeBody(BaseModel):
 class PlayerMuteBody(BaseModel):
     device_id: str
     mute: bool
+
+
+class PlayerToneBody(BaseModel):
+    device_id: str
+    bass: int | None = Field(default=None, ge=0, le=10)
+    treble: int | None = Field(default=None, ge=0, le=10)
 
 
 class YamahaInputBody(BaseModel):
@@ -616,7 +634,7 @@ def _player_flags() -> dict[str, Any]:
     }
 
 
-def _live_device(device: dict, selected_ids: set[str]) -> dict:
+def _live_device(device: dict, selected_ids: set[str], *, include_eq: bool = False) -> dict:
     out = {
         "id": device["id"],
         "name": device["name"],
@@ -627,6 +645,11 @@ def _live_device(device: dict, selected_ids: set[str]) -> dict:
     try:
         snap = playback_snapshot(device["host"], timeout=2.5)
         out.update(snap)
+        if include_eq:
+            try:
+                out.update(get_eq(device["host"], timeout=2.5))
+            except Up2StreamError:
+                pass
     except Up2StreamError as e:
         out["reachable"] = False
         out["error"] = str(e)
@@ -640,7 +663,7 @@ def index(request: Request):
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
-    path = os.path.join(ASSETS_DIR, "logo.png")
+    path = os.path.join(ASSETS_DIR, "favicon.png")
     if not os.path.isfile(path):
         raise HTTPException(404, "No favicon")
     return FileResponse(path, media_type="image/png")
@@ -710,6 +733,66 @@ def api_fill_art(
 ):
     sync_catalog()
     return fill_album_art(mb=_mb, limit=limit, force=force)
+
+
+@app.get("/api/library/albums/{album_id}/art/candidates")
+def api_art_candidates(album_id: int, album: str = "", album_artist: str = ""):
+    result = list_art_candidates(
+        album_id,
+        mb=_mb,
+        title=album or None,
+        artist=album_artist or None,
+    )
+    if result.get("status") == "missing":
+        raise HTTPException(404, "Album not found")
+    return {
+        "candidates": result.get("candidates") or [],
+        "failed": bool(result.get("failed")),
+    }
+
+
+@app.get("/api/library/albums/{album_id}/art/preview")
+def api_art_preview(
+    album_id: int,
+    source: Literal["cache", "sidecar", "embedded"] = Query(...),
+):
+    outcome = local_art_preview(album_id, source)
+    if outcome.get("status") == "invalid":
+        raise HTTPException(400, "Unknown cover source")
+    path = outcome.get("path")
+    if path:
+        return FileResponse(
+            path,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=120"},
+        )
+    data = outcome.get("data")
+    if data:
+        return Response(
+            content=data,
+            media_type="image/jpeg",
+            headers={"Cache-Control": "private, max-age=120"},
+        )
+    raise HTTPException(404, "No artwork")
+
+
+@app.post("/api/library/albums/{album_id}/art")
+def api_apply_album_art(album_id: int, body: AlbumArtPickBody):
+    result = apply_art_candidate(
+        album_id,
+        mb=_mb,
+        source=body.source,
+        release_id=body.release_id,
+        image_id=body.image_id,
+    )
+    status = result.get("status")
+    if status == "missing":
+        raise HTTPException(404, "Album not found")
+    if status == "invalid":
+        raise HTTPException(400, result.get("error") or "Invalid cover choice")
+    if status != "present":
+        raise HTTPException(502, result.get("error") or "Could not save cover")
+    return {"ok": True, "cover": "present", "t": result.get("t")}
 
 
 @app.get("/api/library/albums")
@@ -1073,7 +1156,7 @@ def api_player():
 def api_player_devices():
     cfg = _player_config()
     selected = set(cfg["selected_ids"])
-    devices = [_live_device(d, selected) for d in cfg["devices"]]
+    devices = [_live_device(d, selected, include_eq=True) for d in cfg["devices"]]
     flags = _player_flags()
     reachable = any(d.get("reachable") for d in devices if d["id"] in selected)
     return {
@@ -1264,6 +1347,24 @@ def api_player_mute(body: PlayerMuteBody):
     except Up2StreamError as e:
         raise _player_http_error(e) from e
     return {"ok": True, "device_id": device["id"], "mute": muted}
+
+
+@app.post("/api/player/tone")
+def api_player_tone(body: PlayerToneBody):
+    if body.bass is None and body.treble is None:
+        raise HTTPException(400, "bass or treble is required")
+    device = _device_by_id(body.device_id)
+    out: dict[str, Any] = {"ok": True, "device_id": device["id"]}
+    try:
+        if body.bass is not None:
+            out["bass"] = set_eq(device["host"], "bass", body.bass)
+        if body.treble is not None:
+            if body.bass is not None:
+                time.sleep(EQ_GAP_SECS)
+            out["treble"] = set_eq(device["host"], "treble", body.treble)
+    except Up2StreamError as e:
+        raise _player_http_error(e) from e
+    return out
 
 
 @app.get("/api/player/playback")
