@@ -102,6 +102,13 @@ def name_key(value: str) -> str:
     return " ".join((value or "").casefold().split())
 
 
+def _like_contains(value: str) -> str:
+    """Substring LIKE pattern. % and _ in the query stay literal."""
+    text = " ".join((value or "").split())
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def split_genres(value: str) -> list[str]:
     names: list[str] = []
     seen: set[str] = set()
@@ -821,7 +828,12 @@ def list_artists(*, unverified_only: bool = False) -> list[dict]:
             con.close()
 
 
-def list_albums(artist_id: int | None = None, *, unverified_only: bool = False) -> list[dict]:
+def list_albums(
+    artist_id: int | None = None,
+    *,
+    unverified_only: bool = False,
+    q: str | None = None,
+) -> list[dict]:
     with _lock:
         con = connect()
         try:
@@ -842,6 +854,13 @@ def list_albums(artist_id: int | None = None, *, unverified_only: bool = False) 
                 clauses.append(
                     "EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.verified = 0)"
                 )
+            query = " ".join((q or "").split())
+            if query:
+                like = _like_contains(query)
+                clauses.append(
+                    "(a.name LIKE ? ESCAPE '\\' OR al.title LIKE ? ESCAPE '\\')"
+                )
+                params.extend([like, like])
             if clauses:
                 sql += " WHERE " + " AND ".join(clauses)
             sql += " ORDER BY a.name_key, al.title_key"

@@ -2,6 +2,8 @@
   const $ = (id) => document.getElementById(id);
 
   const searchEl = $("search");
+  const searchModeAlbumsBtn = $("search-mode-albums");
+  const searchModeSongsBtn = $("search-mode-songs");
   const confidenceEl = $("confidence");
   const sortEl = $("sort");
   const browseEl = $("browse");
@@ -144,6 +146,8 @@
   };
   const COLUMNS_STORAGE_KEY = "coda.columns";
   const FIX_TAGS_KEY = "coda.fixTags";
+  const SEARCH_MODE_KEY = "coda.searchMode";
+  let searchMode = localStorage.getItem(SEARCH_MODE_KEY) === "songs" ? "songs" : "albums";
   let fixTags = localStorage.getItem(FIX_TAGS_KEY) === "1";
 
   function loadColumnPrefs() {
@@ -1231,9 +1235,11 @@
   function renderAlbums(rows) {
     const cols = Math.max(visibleColumnCount(), 1);
     if (!rows.length) {
-      const empty = unverifiedOnly()
-        ? "Every album is verified."
-        : "No albums for this artist. Choose Tracks to see loose songs.";
+      const empty = searchEl.value.trim()
+        ? "No albums match this search."
+        : unverifiedOnly()
+          ? "Every album is verified."
+          : "No albums for this artist. Choose Tracks to see loose songs.";
       bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">${empty}</td></tr>`;
       return;
     }
@@ -1284,12 +1290,49 @@
     return loadSongs();
   }
 
+  function trackListShowing() {
+    if (searchEl.value.trim()) return searchMode === "songs";
+    return browseEl.value === "tracks";
+  }
+
+  function syncPlayAllButtons() {
+    const enabled = trackListShowing();
+    $("btn-play-all").disabled = !enabled;
+    $("btn-shuffle-all").disabled = !enabled;
+  }
+
+  function applySearchMode() {
+    const albums = searchMode !== "songs";
+    searchModeAlbumsBtn.setAttribute("aria-pressed", albums ? "true" : "false");
+    searchModeSongsBtn.setAttribute("aria-pressed", albums ? "false" : "true");
+    searchEl.placeholder = albums ? "Artist or album…" : "Artist or title…";
+  }
+
+  function setSearchMode(mode) {
+    searchMode = mode === "songs" ? "songs" : "albums";
+    localStorage.setItem(SEARCH_MODE_KEY, searchMode);
+    applySearchMode();
+    syncPlayAllButtons();
+    return loadSongs();
+  }
+
   async function loadSongs() {
     const q = searchEl.value.trim();
     const browse = browseEl.value;
     renderCrumb();
+    syncPlayAllButtons();
     setStatus("Loading…");
     try {
+      if (q && searchMode === "albums") {
+        songs = [];
+        const params = new URLSearchParams({ q });
+        if (unverifiedOnly()) params.set("unverified", "true");
+        const data = await api(`/api/library/albums?${params.toString()}`);
+        renderAlbums(data.albums || []);
+        const note = unverifiedOnly() ? " with unverified tracks" : "";
+        setStatus(`${data.total} album${data.total === 1 ? "" : "s"}${note}`);
+        return;
+      }
       if (q) {
         const params = new URLSearchParams({ q, sort: sortEl.value, order: "asc" });
         applySongFilter(params);
@@ -2120,6 +2163,15 @@
   });
 
   searchEl.addEventListener("input", scheduleLoad);
+  searchModeAlbumsBtn.addEventListener("click", () => {
+    if (searchMode === "albums") return;
+    setSearchMode("albums").catch((err) => setStatus(err.message, true));
+  });
+  searchModeSongsBtn.addEventListener("click", () => {
+    if (searchMode === "songs") return;
+    setSearchMode("songs").catch((err) => setStatus(err.message, true));
+  });
+  applySearchMode();
   confidenceEl.addEventListener("change", loadSongs);
   sortEl.addEventListener("change", loadSongs);
   $("columns-panel").addEventListener("change", onColumnToggle);

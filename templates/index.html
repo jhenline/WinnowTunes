@@ -140,10 +140,16 @@
     <details class="library-bar" id="library-bar">
       <summary class="output-summary">Local music</summary>
       <section class="toolbar" aria-label="Filters">
-        <label class="field search">
-          <span>Search</span>
-          <input type="search" id="search" placeholder="Artist or title…" autocomplete="off" />
-        </label>
+        <div class="field search">
+          <span class="search-label">
+            <label for="search">Search</label>
+            <span class="search-mode" role="group" aria-label="Search for">
+              <button type="button" id="search-mode-albums" aria-pressed="true">Albums</button>
+              <button type="button" id="search-mode-songs" aria-pressed="false">Songs</button>
+            </span>
+          </span>
+          <input type="search" id="search" placeholder="Artist or album…" autocomplete="off" />
+        </div>
         <label class="field">
           <span>Filter</span>
           <select id="confidence">
@@ -275,7 +281,7 @@
         <p>Then open Radio, Local music, or YouTube.</p>
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
         <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
-        <p>Local music: search, filter, and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
+        <p>Local music: search lists albums by artist unless Songs is selected. Filter and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
         <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, the database, tag editing, album art, rescan, and CSV matching.</p>
       </div>
       <div class="dialog-actions">

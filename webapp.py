@@ -691,9 +691,9 @@ def api_fill_art(
 
 
 @app.get("/api/library/albums")
-def api_library_albums(artist_id: int | None = None, unverified: bool = False):
+def api_library_albums(artist_id: int | None = None, unverified: bool = False, q: str = ""):
     sync_catalog()
-    albums = list_albums(artist_id, unverified_only=unverified)
+    albums = list_albums(artist_id, unverified_only=unverified, q=q)
     return {"total": len(albums), "library_total": track_count(), "albums": albums}
 
 

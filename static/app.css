@@ -368,6 +368,54 @@ body::before {
   border-color: var(--teal);
 }
 
+.search-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.search-label label {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+}
+
+.search-mode {
+  display: inline-flex;
+}
+
+.search-mode button {
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 0.12rem 0.4rem;
+  cursor: pointer;
+}
+
+.search-mode button + button {
+  margin-left: -1px;
+}
+
+.search-mode button[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent-deep);
+}
+
+.search-mode button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 1;
+}
+
 .toolbar-actions {
   display: flex;
   flex-wrap: wrap;
