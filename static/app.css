@@ -467,12 +467,14 @@ body::before {
 
 .output-bar[open] > .output-summary::after,
 .radio-bar[open] > .output-summary::after,
-.library-bar[open] > .output-summary::after {
+.library-bar[open] > .output-summary::after,
+.youtube-bar[open] > .output-summary::after {
   transform: rotate(-135deg) translateY(-0.12rem);
 }
 
 .radio-bar,
-.library-bar {
+.library-bar,
+.youtube-bar {
   margin-bottom: 0.75rem;
   background: var(--surface-2);
   border: 1px solid var(--line);

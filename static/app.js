@@ -78,6 +78,7 @@
   let playbackEpoch = 0;
   let playingId = null;
   let currentStation = null;
+  let currentYoutube = null;
   let isPaused = false;
   let scrubbing = false;
   let debounceTimer = null;
@@ -413,6 +414,7 @@
   async function stopPlayback({ notifyDevice = true, ungroup = false } = {}) {
     playbackEpoch += 1;
     currentStation = null;
+    currentYoutube = null;
     suppressQueueAdvance = true;
     stopRemotePoll();
     stopBrowserAudio();
@@ -553,6 +555,7 @@
   async function playSong(song) {
     const epoch = playbackEpoch;
     currentStation = null;
+    currentYoutube = null;
     renderRadio();
     suppressQueueAdvance = true;
     queueActivated = true;
@@ -704,7 +707,7 @@
   }
 
   async function pollRemotePlayback() {
-    if (!outputIsRemote() || !playingId) return;
+    if (!outputIsRemote() || (!playingId && !currentYoutube)) return;
     try {
       const data = await api("/api/player/playback");
       if (data.reachable === false) {
@@ -712,7 +715,11 @@
         up2Hint.textContent = data.error || "Device not reachable";
         return;
       }
-      const song = songById(playingId);
+      const song = playingId
+        ? songById(playingId)
+        : currentYoutube
+          ? { duration_secs: currentYoutube.duration_secs }
+          : null;
       applyRemoteSnapshot(data, song);
       if (data.devices) applyDeviceUpdates(data.devices);
       const status = data.status || "stop";
@@ -756,6 +763,11 @@
       } else if (status === "stop" && fetched && Date.now() > ignoreRemoteStopUntil) {
         if (suppressQueueAdvance || queueAdvancing) return;
         stopRemotePoll();
+        if (currentYoutube) {
+          await stopPlayback({ notifyDevice: false });
+          setStatus("Playback finished");
+          return;
+        }
         await advanceQueue();
       }
     } catch (err) {
@@ -1844,7 +1856,7 @@
       }
       return;
     }
-    if (!playingId) return;
+    if (!playingId && !currentYoutube) return;
     try {
       if (playbackPaused()) {
         if (outputIsRemote()) {
@@ -1873,6 +1885,10 @@
   $("btn-next").addEventListener("click", () => {
     if (currentStation) {
       setStatus("This station is live");
+      return;
+    }
+    if (currentYoutube) {
+      setStatus("This video is not in the queue");
       return;
     }
     advanceQueue().catch((err) => setStatus(err.message, true));
@@ -1944,7 +1960,7 @@
 
   player.addEventListener("pause", () => {
     if (outputIsRemote()) return;
-    if (!playingId || !player.src) return;
+    if ((!playingId && !currentYoutube) || !player.src) return;
     if (!player.ended) {
       isPaused = true;
       syncPauseButton();
@@ -1958,6 +1974,18 @@
 
   player.addEventListener("ended", () => {
     if (currentStation || outputIsRemote() || suppressQueueAdvance || queueAdvancing) return;
+    if (currentYoutube) {
+      currentYoutube = null;
+      isPaused = false;
+      syncPauseButton();
+      if (queue.length) setNowPlayingLabel(`${queue.length} queued`);
+      else {
+        setNowPlayingLabel("");
+        playerBar.hidden = true;
+      }
+      setStatus("Playback finished");
+      return;
+    }
     if (!player.ended) return;
     advanceQueue();
   });
@@ -2507,6 +2535,100 @@
 
   radioResults.addEventListener("click", onRadioClick);
   radioFavorites.addEventListener("click", onRadioClick);
+
+  const youtubeForm = $("youtube-form");
+  const youtubeUrl = $("youtube-url");
+  const youtubeStatus = $("youtube-status");
+
+  function showYoutubeStatus(message, isError = false) {
+    youtubeStatus.hidden = !message;
+    youtubeStatus.textContent = message || "";
+    youtubeStatus.classList.toggle("is-error", isError);
+  }
+
+  function showYoutubeNowPlaying(video) {
+    const label = video.channel ? `${video.channel} — ${video.title}` : video.title;
+    setNowPlayingLabel(label);
+    playerBar.hidden = false;
+    playingId = null;
+    isPaused = false;
+    scrubbing = false;
+    resetScrubber();
+    if (video.duration_secs) {
+      remoteDurationSecs = video.duration_secs;
+      scrubber.max = String(video.duration_secs);
+      timeDuration.textContent = formatTime(video.duration_secs);
+    }
+    syncPauseButton();
+    renderRows();
+    renderQueue();
+    renderRadio();
+  }
+
+  async function playYoutube(url) {
+    if (outputIsRemote() && !selectedDeviceNames().length) {
+      showYoutubeStatus("Select at least one UP2STREAM device", true);
+      return;
+    }
+    const playBtn = $("youtube-play");
+    playBtn.disabled = true;
+    showYoutubeStatus("Preparing…");
+    if (outputIsRemote() && selectedDeviceNames().length > 1) {
+      up2Hint.classList.remove("is-error");
+      up2Hint.textContent = "Joining speakers…";
+    }
+    try {
+      await stopPlayback({ notifyDevice: outputIsRemote() });
+      const epoch = playbackEpoch;
+      const data = await api("/api/youtube/play", {
+        method: "POST",
+        body: JSON.stringify({
+          url,
+          output: outputIsRemote() ? "up2stream" : "browser",
+          media_base_url: window.location.origin,
+        }),
+      });
+      if (epoch !== playbackEpoch) {
+        showYoutubeStatus("");
+        return;
+      }
+      currentYoutube = {
+        id: data.id,
+        title: data.title,
+        channel: data.channel || "",
+        duration_secs: data.duration_secs,
+      };
+      currentStation = null;
+      showYoutubeNowPlaying(currentYoutube);
+      if (outputIsRemote()) {
+        ignoreRemoteStopUntil = Date.now() + 4000;
+        remotePlayStartedAt = Date.now();
+        up2Hint.classList.remove("is-error");
+        up2Hint.textContent = "Waiting for speaker to fetch the track…";
+        startRemotePoll();
+      } else {
+        stopRemotePoll();
+        player.src = data.media_path;
+        await player.play();
+      }
+      showYoutubeStatus("");
+    } catch (err) {
+      showYoutubeStatus(err.message, true);
+      setStatus(err.message, true);
+    } finally {
+      playBtn.disabled = false;
+    }
+  }
+
+  youtubeForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const url = youtubeUrl.value.trim();
+    if (!url) return;
+    playYoutube(url).catch((err) => {
+      showYoutubeStatus(err.message, true);
+      setStatus(err.message, true);
+    });
+  });
 
   loadQueue();
   renderQueue();

@@ -19,7 +19,7 @@ cp .env.example .env
 
 Put your audio files in `music/`. Year lookups that use OpenAI need `OPENAI_API_KEY` in `.env` (optional `OPENAI_MODEL`, default `gpt-4o-mini`). MusicBrainz lookups and genre fill work without it.
 
-ffmpeg is only needed for the command-line curator and volume normalizer.
+ffmpeg is needed for the command-line curator, the volume normalizer, and YouTube audio that is not already m4a or mp3.
 
 ---
 

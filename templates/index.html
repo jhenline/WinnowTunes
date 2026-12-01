@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=33" />
+  <link rel="stylesheet" href="/static/app.css?v=34" />
 </head>
 <body>
   <div class="page">
@@ -199,6 +199,17 @@
       </section>
     </details>
 
+    <details class="youtube-bar" id="youtube-bar">
+      <summary class="output-summary">YouTube</summary>
+      <div class="output-body radio-body">
+        <form id="youtube-form" class="radio-search" autocomplete="off">
+          <input id="youtube-url" type="url" placeholder="Paste a YouTube link…" aria-label="YouTube link" />
+          <button type="submit" class="btn tiny" id="youtube-play">Play</button>
+        </form>
+        <p class="output-hint" id="youtube-status" hidden></p>
+      </div>
+    </details>
+
     <div class="player-bar" id="player-bar" hidden>
       <div class="player-top">
         <div class="now-playing" id="now-playing"></div>
@@ -240,8 +251,9 @@
       <h2>Directions</h2>
       <div class="directions-body">
         <p>Choose Output first. Browser plays on this page. UP2STREAM plays on the checked speakers. With more than one speaker checked, they sync through the Living Room speaker.</p>
-        <p>Then open Radio or Local music.</p>
+        <p>Then open Radio, Local music, or YouTube.</p>
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
+        <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
         <p>Local music: search, filter, and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
         <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities also cover library stats and the lookup, genre, album art, rescan, and CSV tools.</p>
       </div>
@@ -338,6 +350,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=39"></script>
+  <script src="/static/app.js?v=40"></script>
 </body>
 </html>

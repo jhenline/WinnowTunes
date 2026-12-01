@@ -93,6 +93,9 @@ from yamaha import set_power as yamaha_set_power
 from yamaha import set_program as yamaha_set_program
 from yamaha import status as yamaha_status
 from year_lookup import MusicBrainzClient
+from youtube import YouTubeError
+from youtube import media_path as youtube_media_path
+from youtube import prepare as youtube_prepare
 
 load_dotenv(os.path.join(ROOT, ".env"))
 
@@ -238,6 +241,12 @@ class RadioPlayBody(BaseModel):
     stationuuid: str | None = None
     output: Literal["browser", "up2stream"] = "browser"
     hls: bool = False
+
+
+class YouTubePlayBody(BaseModel):
+    url: str = Field(min_length=8, max_length=500)
+    output: Literal["browser", "up2stream"] = "browser"
+    media_base_url: str = ""
 
 
 def _public_song(s: dict) -> dict:
@@ -495,7 +504,7 @@ def _run_on_selected(fn: Callable[[dict], Any]) -> dict:
     return {"ok": True, "device_ids": ok, "errors": errors}
 
 
-def _abs_media_url(base: str, song_id: str) -> str:
+def _media_origin(base: str) -> str:
     parsed = urllib.parse.urlparse((base or "").strip())
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise HTTPException(
@@ -505,7 +514,11 @@ def _abs_media_url(base: str, song_id: str) -> str:
         raise HTTPException(
             400, "media_base_url must be an origin like http://192.168.1.128:8765"
         )
-    origin = f"{parsed.scheme}://{parsed.netloc}"
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def _abs_media_url(base: str, song_id: str) -> str:
+    origin = _media_origin(base)
     path = resolve_path_by_id(song_id)
     ext = os.path.splitext(path)[1].lstrip(".").lower() if path else "mp3"
     if ext not in ("mp3", "flac"):
@@ -1349,6 +1362,54 @@ def api_radio_play(body: RadioPlayBody):
     if body.output == "up2stream":
         result.update(_play_url_on_selected(url))
     return result
+
+
+@app.post("/api/youtube/play")
+def api_youtube_play(body: YouTubePlayBody):
+    if body.output == "up2stream":
+        _require_selected_devices()
+    try:
+        item = youtube_prepare(body.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except YouTubeError as e:
+        raise HTTPException(502, str(e)) from e
+    media_path = f"/api/youtube/media/{item['id']}.{item['ext']}"
+    result: dict[str, Any] = {
+        "id": item["id"],
+        "title": item["title"],
+        "channel": item["channel"],
+        "duration_secs": item["duration_secs"],
+        "media_path": media_path,
+        "output": body.output,
+    }
+    if body.output == "up2stream":
+        media_url = f"{_media_origin(body.media_base_url)}{media_path}"
+        result.update(_play_url_on_selected(media_url))
+        _player_state["song_id"] = None
+        _player_state["media_url"] = media_url
+        _player_state["fetched_ids"] = set()
+    return result
+
+
+@app.get("/api/youtube/media/{video_id}")
+@app.get("/api/youtube/media/{video_id}.{ext}")
+def api_youtube_media(request: Request, video_id: str, ext: str | None = None):
+    try:
+        path = youtube_media_path(video_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not path or not os.path.isfile(path):
+        raise HTTPException(404, "Video not found")
+    actual = os.path.splitext(path)[1].lstrip(".").lower()
+    if ext and ext.lower() != actual:
+        raise HTTPException(404, "Video not found")
+    mime, _ = mimetypes.guess_type(path)
+    if not mime:
+        ext = os.path.splitext(path)[1].lower()
+        mime = "audio/mp4" if ext == ".m4a" else "audio/mpeg"
+    _note_media_fetch(request)
+    return FileResponse(path, media_type=mime, filename=os.path.basename(path))
 
 
 @app.post("/api/songs/{song_id}/lookup")
