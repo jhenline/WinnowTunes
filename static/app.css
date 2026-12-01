@@ -349,6 +349,14 @@ body::before {
   box-shadow: var(--shadow);
 }
 
+.toolbar.browse-mode {
+  grid-template-columns: 1.1fr 0.65fr 0.65fr auto;
+}
+
+.field[hidden] {
+  display: none;
+}
+
 .columns-field {
   position: relative;
 }
@@ -1194,6 +1202,23 @@ body::before {
   color: var(--player-muted);
 }
 
+.queue-toggle {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.queue-panel.is-collapsed .queue-list {
+  display: none;
+}
+
 .queue-list {
   list-style: none;
   margin: 0;
@@ -1367,6 +1392,12 @@ body::before {
 .songs [data-col="genre"] { width: 7rem; }
 .songs [data-col="confidence"] { width: 7rem; }
 .songs [data-col="source"] { width: 5.5rem; }
+.songs [data-col="albums"],
+.songs [data-col="tracks"] {
+  width: 9rem;
+  white-space: nowrap;
+  color: var(--muted);
+}
 .songs [data-col="actions"] { width: 14rem; }
 
 .badge {

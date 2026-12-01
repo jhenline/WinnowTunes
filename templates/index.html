@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=46" />
+  <link rel="stylesheet" href="/static/app.css?v=48" />
 </head>
 <body>
   <div class="page">
@@ -167,7 +167,7 @@
       </div>
 
       <div class="source-panel library-bar" id="library-panel" role="tabpanel" aria-labelledby="source-tab-library">
-      <section class="toolbar" aria-label="Filters">
+      <section class="toolbar browse-mode" aria-label="Filters">
         <div class="field search">
           <span class="search-label">
             <label for="search">Search</label>
@@ -195,7 +195,7 @@
             <option value="tracks">Tracks</option>
           </select>
         </label>
-        <label class="field">
+        <label class="field tracks-only" hidden>
           <span>Sort</span>
           <select id="sort">
             <option value="track">Track #</option>
@@ -208,7 +208,7 @@
             <option value="confidence">Confidence</option>
           </select>
         </label>
-        <div class="field columns-field">
+        <div class="field columns-field tracks-only" hidden>
           <span>Columns</span>
           <details class="columns-menu" id="columns-menu">
             <summary class="columns-summary">Show / hide</summary>
@@ -279,7 +279,7 @@
       </div>
       <div class="queue-panel" id="queue-panel" hidden>
         <div class="queue-head">
-          <span id="queue-count">Queue</span>
+          <button type="button" class="queue-toggle" id="btn-queue-toggle" aria-expanded="true" aria-controls="queue-list" title="Hide queue">Queue</button>
           <button type="button" class="btn tiny" id="btn-queue-clear">Clear</button>
         </div>
         <ol class="queue-list" id="queue-list"></ol>
@@ -426,6 +426,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=53"></script>
+  <script src="/static/app.js?v=55"></script>
 </body>
 </html>

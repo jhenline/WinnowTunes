@@ -40,7 +40,7 @@
   let aboutRequest = 0;
   const queuePanel = $("queue-panel");
   const queueList = $("queue-list");
-  const queueCount = $("queue-count");
+  const queueToggle = $("btn-queue-toggle");
   const scrubber = $("player-scrubber");
   const timeElapsed = $("player-time-elapsed");
   const timeDuration = $("player-time-duration");
@@ -93,6 +93,8 @@
   let songs = [];
   let editingId = null;
   const QUEUE_STORAGE_KEY = "coda-queue";
+  const QUEUE_COLLAPSED_KEY = "coda.queueCollapsed";
+  let queueCollapsed = localStorage.getItem(QUEUE_COLLAPSED_KEY) === "1";
   let queue = [];
   let queueIndex = -1;
   let queueAdvancing = false;
@@ -180,11 +182,72 @@
     localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(columnPrefs));
   }
 
+  const TRACK_HEAD_HTML = `
+              <th data-col="art" aria-label="Cover"></th>
+              <th data-col="track">#</th>
+              <th data-col="artist">Artist</th>
+              <th data-col="title">Title</th>
+              <th data-col="album">Album</th>
+              <th data-col="year">Year</th>
+              <th data-col="genre">Genre</th>
+              <th data-col="duration">Duration</th>
+              <th data-col="format">Format</th>
+              <th data-col="confidence">Confidence</th>
+              <th data-col="source">Source</th>
+              <th data-col="actions">Actions</th>`;
+  const songsTable = $("songs-table");
+  const songsHeadRow = songsTable.querySelector("thead tr");
+  const sortField = sortEl.closest(".field");
+  const columnsField = $("columns-menu").closest(".field");
+  const libraryToolbar = $("library-panel").querySelector(".toolbar");
+  let libraryTableMode = "tracks";
+
   function visibleColumnCount() {
     return COLUMN_DEFS.reduce((n, c) => n + (columnPrefs[c.id] ? 1 : 0), 0);
   }
 
+  function showAlbumArtistColumn() {
+    return Boolean(searchEl.value.trim()) || !libraryView.artistId;
+  }
+
+  function libraryColumnCount(mode = libraryTableMode) {
+    if (mode === "artists") return 4;
+    if (mode === "albums") return showAlbumArtistColumn() ? 5 : 4;
+    return Math.max(visibleColumnCount(), 1);
+  }
+
+  function setLibraryTableMode(mode) {
+    libraryTableMode = mode;
+    songsTable.dataset.mode = mode;
+    const tracks = mode === "tracks";
+    sortField.hidden = !tracks;
+    columnsField.hidden = !tracks;
+    if (!tracks) $("columns-menu").open = false;
+    libraryToolbar.classList.toggle("browse-mode", !tracks);
+    if (mode === "albums") {
+      const showArtist = showAlbumArtistColumn();
+      songsHeadRow.innerHTML = `
+              <th data-col="art" aria-label="Cover"></th>
+              <th data-col="album">Album</th>
+              ${showArtist ? `<th data-col="artist">Artist</th>` : ""}
+              <th data-col="tracks">Tracks</th>
+              <th data-col="actions">Actions</th>`;
+      return;
+    }
+    if (mode === "artists") {
+      songsHeadRow.innerHTML = `
+              <th data-col="artist">Artist</th>
+              <th data-col="albums">Albums</th>
+              <th data-col="tracks">Tracks</th>
+              <th data-col="actions">Actions</th>`;
+      return;
+    }
+    songsHeadRow.innerHTML = TRACK_HEAD_HTML;
+    applyColumnVisibility();
+  }
+
   function applyColumnVisibility() {
+    if (libraryTableMode !== "tracks") return;
     document.querySelectorAll("#songs-table [data-col]").forEach((el) => {
       const col = el.getAttribute("data-col");
       el.classList.toggle("col-hidden", !columnPrefs[col]);
@@ -492,7 +555,7 @@
     resetScrubber();
     renderQueue();
     playerBar.hidden = queue.length === 0;
-    renderRows();
+    if (libraryTableMode === "tracks") renderRows();
     renderRadio();
     suppressQueueAdvance = false;
   }
@@ -517,7 +580,7 @@
       timeDuration.textContent = formatTime(song.duration_secs);
     }
     syncPauseButton();
-    renderRows();
+    if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     placePlayerBar();
   }
@@ -570,15 +633,28 @@
     }
   }
 
+  function applyQueueCollapsed() {
+    queuePanel.classList.toggle("is-collapsed", queueCollapsed);
+    queueToggle.setAttribute("aria-expanded", queueCollapsed ? "false" : "true");
+    queueToggle.title = queueCollapsed ? "Show queue" : "Hide queue";
+  }
+
+  function setQueueCollapsed(on) {
+    queueCollapsed = on;
+    localStorage.setItem(QUEUE_COLLAPSED_KEY, on ? "1" : "0");
+    applyQueueCollapsed();
+  }
+
   function renderQueue() {
     if (!queue.length) {
       queuePanel.hidden = true;
       queueList.replaceChildren();
-      queueCount.textContent = "Queue";
+      queueToggle.textContent = "Queue";
       return;
     }
     queuePanel.hidden = false;
-    queueCount.textContent = `${queue.length} in queue`;
+    queueToggle.textContent = `${queue.length} in queue`;
+    applyQueueCollapsed();
     queueList.innerHTML = queue
       .map((item, i) => {
         const current = i === queueIndex ? " is-current" : "";
@@ -1212,6 +1288,7 @@
   );
 
   function renderRows() {
+    setLibraryTableMode("tracks");
     const cols = Math.max(visibleColumnCount(), 1);
     if (!songs.length) {
       bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">No songs match these filters.</td></tr>`;
@@ -1291,7 +1368,8 @@
   }
 
   function renderArtists(rows) {
-    const cols = Math.max(visibleColumnCount(), 1);
+    setLibraryTableMode("artists");
+    const cols = libraryColumnCount();
     if (!rows.length) {
       const empty = unverifiedOnly()
         ? "Every artist is verified."
@@ -1301,19 +1379,18 @@
     }
     bodyEl.innerHTML = rows
       .map((artist) => {
-        const unverified = artist.unverified_count
-          ? ` · ${artist.unverified_count} not verified`
-          : "";
+        const tracks = artist.unverified_count
+          ? `${artist.unverified_count} / ${artist.track_count} not verified`
+          : String(artist.track_count);
         return `
           <tr>
-            <td colspan="${cols}">
-              <div class="browse-row">
-                <button type="button" class="browse-link" data-browse="artist" data-id="${artist.id}" data-name="${escapeHtml(artist.name)}">${escapeHtml(artist.name)}</button>
-                <span class="browse-count">${artist.album_count} albums · ${artist.track_count} tracks${unverified}</span>
-                <span class="row-actions">
-                  <button type="button" class="btn tiny" data-action="play-artist" data-id="${artist.id}">Play</button>
-                  <button type="button" class="btn tiny" data-action="shuffle-artist" data-id="${artist.id}">Shuffle</button>
-                </span>
+            <td data-col="artist"><button type="button" class="browse-link" data-browse="artist" data-id="${artist.id}" data-name="${escapeHtml(artist.name)}">${escapeHtml(artist.name)}</button></td>
+            <td data-col="albums">${artist.album_count}</td>
+            <td data-col="tracks">${tracks}</td>
+            <td data-col="actions">
+              <div class="row-actions">
+                <button type="button" class="btn tiny" data-action="play-artist" data-id="${artist.id}">Play</button>
+                <button type="button" class="btn tiny" data-action="shuffle-artist" data-id="${artist.id}">Shuffle</button>
               </div>
             </td>
           </tr>`;
@@ -1322,7 +1399,9 @@
   }
 
   function renderAlbums(rows) {
-    const cols = Math.max(visibleColumnCount(), 1);
+    setLibraryTableMode("albums");
+    const cols = libraryColumnCount();
+    const showArtist = showAlbumArtistColumn();
     if (!rows.length) {
       const empty = searchEl.value.trim()
         ? "No albums match this search."
@@ -1337,18 +1416,20 @@
         const count = album.unverified_count
           ? `${album.unverified_count} / ${album.track_count} not verified`
           : `${album.track_count} tracks`;
+        const artistCell = showArtist
+          ? `<td data-col="artist">${escapeHtml(album.artist || "—")}</td>`
+          : "";
         return `
           <tr>
-            <td colspan="${cols}">
-              <div class="browse-row">
-                ${coverHtml(album.id, album.cover, "row")}
-                <button type="button" class="browse-link" data-browse="album" data-id="${album.id}" data-name="${escapeHtml(album.title)}" data-artist-id="${album.artist_id || ""}" data-artist-name="${escapeHtml(album.artist || "")}">${escapeHtml(album.title)}</button>
-                <span class="browse-count">${escapeHtml(album.artist || "")} · ${count}</span>
-                <span class="row-actions">
-                  <button type="button" class="btn tiny" data-action="play-album" data-id="${album.id}">Play</button>
-                  <button type="button" class="btn tiny" data-action="shuffle-album" data-id="${album.id}">Shuffle</button>
-                  <button type="button" class="btn tiny" data-action="edit-album" data-id="${album.id}">Edit</button>
-                </span>
+            <td data-col="art">${coverHtml(album.id, album.cover, "row")}</td>
+            <td data-col="album"><button type="button" class="browse-link" data-browse="album" data-id="${album.id}" data-name="${escapeHtml(album.title)}" data-artist-id="${album.artist_id || ""}" data-artist-name="${escapeHtml(album.artist || "")}">${escapeHtml(album.title)}</button></td>
+            ${artistCell}
+            <td data-col="tracks">${count}</td>
+            <td data-col="actions">
+              <div class="row-actions">
+                <button type="button" class="btn tiny" data-action="play-album" data-id="${album.id}">Play</button>
+                <button type="button" class="btn tiny" data-action="shuffle-album" data-id="${album.id}">Shuffle</button>
+                <button type="button" class="btn tiny" data-action="edit-album" data-id="${album.id}">Edit</button>
               </div>
             </td>
           </tr>`;
@@ -1446,7 +1527,8 @@
       if (browse === "album") {
         songs = [];
         if (!libraryView.artistId && !unverifiedOnly()) {
-          const cols = Math.max(visibleColumnCount(), 1);
+          setLibraryTableMode("albums");
+          const cols = libraryColumnCount();
           bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">Choose an artist first.</td></tr>`;
           setStatus("Choose an artist");
           return;
@@ -2126,6 +2208,10 @@
     playVisible(true).catch((err) => setStatus(err.message, true));
   });
 
+  queueToggle.addEventListener("click", () => {
+    setQueueCollapsed(!queueCollapsed);
+  });
+
   $("btn-queue-clear").addEventListener("click", async () => {
     queue = [];
     queueIndex = -1;
@@ -2646,8 +2732,10 @@
     renderColumnsPanel();
     const button = $("btn-fix-tags");
     button.setAttribute("aria-pressed", on ? "true" : "false");
-    if (songs.length) renderRows();
-    else applyColumnVisibility();
+    if (libraryTableMode === "tracks") {
+      if (songs.length) renderRows();
+      else applyColumnVisibility();
+    }
   }
 
   applyFixTags(fixTags);
@@ -3107,7 +3195,7 @@
       timeDuration.textContent = formatTime(video.duration_secs);
     }
     syncPauseButton();
-    renderRows();
+    if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     renderRadio();
   }
