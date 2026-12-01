@@ -32,12 +32,16 @@ from csv_match import match_csv_rows, matches_to_csv, parse_query_rows
 from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre, suggest_album
 from catalog import (
     album_for_track_path,
-    library_facts,
+    catalog_table_page,
+    library_counts,
     list_albums,
+    list_catalog_tables,
     list_artists,
+    load_track_about,
     query_track_tags,
     record_play,
     mark_paths_verified,
+    save_track_about,
     set_track_verified,
     sync_catalog,
     top_artists,
@@ -68,7 +72,7 @@ from music_lib import (
     song_summary,
     utc_now_iso,
 )
-from openai_lookup import openai_configured
+from openai_lookup import about_track, openai_configured
 from up2stream import Up2StreamError, join_group, normalize_host, playback_snapshot, slave_list
 from up2stream import pause as up2_pause
 from up2stream import play as up2_play
@@ -93,7 +97,7 @@ from yamaha import set_input as yamaha_set_input
 from yamaha import set_power as yamaha_set_power
 from yamaha import set_program as yamaha_set_program
 from yamaha import status as yamaha_status
-from year_lookup import MusicBrainzClient
+from year_lookup import MusicBrainzClient, lookup_year
 from youtube import YouTubeError
 from youtube import begin_speaker_stream as youtube_begin_stream
 from youtube import cached as youtube_cached
@@ -168,6 +172,11 @@ class AlbumMetadataBody(BaseModel):
 class AlbumSuggestBody(BaseModel):
     album: str | None = None
     album_artist: str | None = None
+
+
+class SongSuggestBody(BaseModel):
+    artist: str = ""
+    title: str = ""
 
 
 class LookupBody(BaseModel):
@@ -624,38 +633,32 @@ def api_library_artists(unverified: bool = False):
 
 @app.get("/api/library/stats")
 def api_library_stats():
-    facts = library_facts()
-    meta = load_meta()
-    cache = load_cache()
-    counts = {"verified": 0, "high": 0, "medium": 0, "low": 0, "missing": 0}
-    verified_n = 0
-    for artist, title, year, verified in facts["rows"]:
-        key = cache_key(artist, title)
-        entry = meta.get(key, {})
-        confidence = entry.get("confidence")
-        if verified:
-            confidence = "verified"
-        elif not confidence:
-            if key in cache and cache[key] is not None:
-                confidence = "medium"
-            elif year is None:
-                confidence = "missing"
-            else:
-                confidence = "low"
-        if confidence not in counts:
-            confidence = "missing"
-        counts[confidence] += 1
-        if verified:
-            verified_n += 1
+    counts = library_counts()
     return {
-        "artists": facts["artists"],
-        "albums": facts["albums"],
-        "tracks": facts["tracks"],
-        "verified": verified_n,
-        "counts": counts,
+        "artists": counts["artists"],
+        "albums": counts["albums"],
+        "tracks": counts["tracks"],
+        "verified": counts["verified"],
         "top_tracks": top_tracks(),
         "top_artists": top_artists(),
     }
+
+
+@app.get("/api/catalog/tables")
+def api_catalog_tables():
+    return {"tables": list_catalog_tables()}
+
+
+@app.get("/api/catalog/tables/{name}")
+def api_catalog_table(
+    name: str,
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    page = catalog_table_page(name, offset=offset, limit=limit)
+    if page is None:
+        raise HTTPException(status_code=404, detail="Table not found")
+    return page
 
 
 @app.post("/api/plays")
@@ -1487,6 +1490,85 @@ def api_youtube_seek(body: YouTubeSeekBody):
     _player_state["fetched_ids"] = set()
     result["seconds"] = start
     return result
+
+
+def _about_payload(summary: dict, note: dict, *, cached: bool) -> dict:
+    return {
+        "ok": True,
+        "cached": cached,
+        "title": summary.get("title") or "",
+        "artist_name": summary.get("artist") or "",
+        "album": summary.get("album") or "",
+        "year": summary.get("year"),
+        "song": note.get("song") or "",
+        "artist": note.get("artist") or "",
+        "confidence": note.get("confidence") or "low",
+    }
+
+
+@app.post("/api/songs/{song_id}/about")
+def api_song_about(song_id: str):
+    """Return a stored background note, or fetch one once and save it on the track."""
+    path = resolve_path_by_id(song_id)
+    if not path:
+        raise HTTPException(404, "Song not found")
+    summary = song_summary(path)
+    stored = load_track_about(song_id)
+    if stored:
+        return _about_payload(summary, stored, cached=True)
+    if not openai_configured():
+        raise HTTPException(400, "OpenAI is not configured")
+    result = about_track(
+        summary.get("artist") or "",
+        summary.get("title") or "",
+        album=summary.get("album") or "",
+        year=summary.get("year"),
+    )
+    if not result.get("ok"):
+        reason = result.get("reason") or ""
+        if reason in ("missing_api_key", "openai_package_missing"):
+            raise HTTPException(400, "OpenAI is not configured")
+        raise HTTPException(502, "Could not get track info")
+    save_track_about(song_id, result.get("song") or "", result.get("artist") or "", result.get("confidence") or "low")
+    return _about_payload(summary, result, cached=False)
+
+
+@app.post("/api/songs/{song_id}/suggest")
+def api_song_suggest(song_id: str, body: SongSuggestBody):
+    """Return a MusicBrainz year suggestion. Does not write tags, cache, or songs_meta."""
+    path = resolve_path_by_id(song_id)
+    if not path:
+        raise HTTPException(404, "Song not found")
+    artist = " ".join((body.artist or "").split())
+    title = " ".join((body.title or "").split())
+    if not artist or not title:
+        raise HTTPException(400, "Artist and title are required")
+    result = lookup_year(
+        artist,
+        title,
+        mb=_mb,
+        use_cache=False,
+        write_cache=False,
+    )
+    if not result.get("ok"):
+        raise HTTPException(502, "MusicBrainz request failed")
+    candidates = [
+        {
+            "year": cand.get("year"),
+            "score": cand.get("score"),
+            "title": cand.get("title") or "",
+            "artist": cand.get("artist") or "",
+            "release_hint": cand.get("release_hint") or "",
+        }
+        for cand in (result.get("candidates") or [])
+    ]
+    return {
+        "ok": True,
+        "year": result.get("year"),
+        "confidence": result.get("confidence"),
+        "reason": result.get("reason"),
+        "candidates": candidates,
+    }
 
 
 @app.post("/api/songs/{song_id}/lookup")

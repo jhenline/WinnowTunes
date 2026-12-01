@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=35" />
+  <link rel="stylesheet" href="/static/app.css?v=45" />
 </head>
 <body>
   <div class="page">
@@ -48,7 +48,8 @@
             <span class="options-section-label">Utilities</span>
             <button type="button" class="btn ghost" id="btn-directions">Directions</button>
             <button type="button" class="btn ghost" id="btn-library-stats">Library stats</button>
-            <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, and Edit on each track">Fix tags</button>
+            <button type="button" class="btn ghost" id="btn-database">Database</button>
+            <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, and Edit. Edit and Edit album can look up MusicBrainz; Save is what writes the change.">Fix tags</button>
             <button type="button" class="btn ghost" id="btn-fetch-art" title="Save album art for albums that do not have it yet, and write folder.jpg beside each album.">Fetch art</button>
             <button type="button" class="btn ghost" id="btn-rescan" title="Add files in music/ that are not in the library yet. Does not change tags.">Rescan / Ingest</button>
             <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
@@ -59,18 +60,62 @@
       </div>
     </header>
 
+    <section class="now-box" id="now-box" hidden>
+      <div class="now-box-main">
+        <div class="now-box-art" id="now-box-art"></div>
+        <div class="now-box-copy" aria-live="polite">
+          <div class="now-box-kicker-row">
+            <span class="now-box-kicker">Now Playing</span>
+            <button type="button" class="now-box-info" id="now-box-info" hidden aria-label="About this track">i</button>
+          </div>
+          <p class="now-box-title" id="now-box-title"></p>
+          <p class="now-box-album" id="now-box-album" hidden></p>
+          <p class="now-box-year" id="now-box-year" hidden></p>
+          <p class="now-box-artist" id="now-box-artist" hidden></p>
+        </div>
+      </div>
+      <div class="player-scrub">
+        <span class="player-time" id="player-time-elapsed">0:00</span>
+        <input
+          type="range"
+          id="player-scrubber"
+          class="scrubber"
+          min="0"
+          max="0"
+          value="0"
+          step="0.1"
+          aria-label="Seek"
+        />
+        <span class="player-time" id="player-time-duration">0:00</span>
+      </div>
+    </section>
+
     <details class="output-bar" id="output-bar">
       <summary class="output-summary">Output</summary>
       <div class="output-body">
-        <label class="field output-field">
-          <span>Send to</span>
-          <select id="output-select" title="Where Play sends audio">
-            <option value="browser">Browser</option>
-            <option value="up2stream">UP2STREAM</option>
-          </select>
-        </label>
+        <div class="field output-field">
+          <label for="output-select">Send to</label>
+          <div class="output-send">
+            <select id="output-select" title="Where Play sends audio">
+              <option value="browser">Browser</option>
+              <option value="up2stream">UP2STREAM</option>
+            </select>
+            <button type="button" class="btn device-add-btn" id="device-add-toggle" hidden aria-expanded="false" aria-controls="device-add" aria-label="Add speaker">+</button>
+          </div>
+        </div>
         <div class="devices-panel" id="up2stream-devices-wrap" hidden>
+          <div class="group-volume" id="group-volume" hidden>
+            <span class="group-volume-label">Group</span>
+            <input type="range" id="group-volume-slider" class="volume-slider" min="0" max="100" value="0" step="1" aria-label="Group volume" disabled />
+            <span class="device-vol" id="group-volume-value">0</span>
+          </div>
           <div class="device-list" id="up2stream-devices"></div>
+          <form id="device-add" class="device-add" hidden autocomplete="off">
+            <input name="name" type="text" placeholder="Name" aria-label="Speaker name" required maxlength="40" />
+            <input name="host" type="text" placeholder="IP address" aria-label="Speaker IP address" required />
+            <button type="submit" class="btn tiny">Add</button>
+            <button type="button" class="btn tiny ghost" id="device-add-cancel">Cancel</button>
+          </form>
         </div>
         <span class="output-hint" id="up2stream-hint" hidden></span>
       </div>
@@ -104,11 +149,7 @@
           <select id="confidence">
             <option value="" selected>All</option>
             <option value="unverified">Not verified</option>
-            <option value="needs_review">Needs review</option>
             <option value="verified">Verified</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
             <option value="missing">Missing</option>
           </select>
         </label>
@@ -196,26 +237,11 @@
 
     <div class="player-bar" id="player-bar" hidden>
       <div class="player-top">
-        <div class="now-playing" id="now-playing"></div>
         <div class="player-controls">
           <button type="button" class="btn tiny" id="btn-pause" title="Pause / resume">Pause</button>
           <button type="button" class="btn tiny" id="btn-next" title="Play the next queued song">Next</button>
           <button type="button" class="btn tiny" id="btn-stop" title="Stop playback">Stop</button>
         </div>
-      </div>
-      <div class="player-scrub">
-        <span class="player-time" id="player-time-elapsed">0:00</span>
-        <input
-          type="range"
-          id="player-scrubber"
-          class="scrubber"
-          min="0"
-          max="0"
-          value="0"
-          step="0.1"
-          aria-label="Seek"
-        />
-        <span class="player-time" id="player-time-duration">0:00</span>
       </div>
       <div class="queue-panel" id="queue-panel" hidden>
         <div class="queue-head">
@@ -230,16 +256,27 @@
     <p class="status" id="status" role="status"></p>
   </div>
 
+  <dialog id="about-dialog" class="about-dialog">
+    <form method="dialog">
+      <h2 id="about-title">About this track</h2>
+      <p class="dialog-song" id="about-meta"></p>
+      <div id="about-body" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button type="submit" class="btn ghost">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="directions-dialog" class="directions-dialog">
     <form method="dialog">
       <h2>Directions</h2>
       <div class="directions-body">
-        <p>Choose Output first. Browser plays on this page. UP2STREAM plays on the checked speakers. With more than one speaker checked, they sync through the Living Room speaker.</p>
+        <p>Choose Output first. Browser plays on this page. UP2STREAM plays on the checked speakers. Add a speaker with its name and IP address. With more than one speaker checked, they sync through the Living Room speaker.</p>
         <p>Then open Radio, Local music, or YouTube.</p>
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
         <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
         <p>Local music: search, filter, and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
-        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, tag editing, album art, rescan, and CSV matching.</p>
+        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, the database, tag editing, album art, rescan, and CSV matching.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
@@ -252,6 +289,20 @@
       <h2>Library stats</h2>
       <div id="stats" aria-live="polite"></div>
       <div class="dialog-actions">
+        <button type="submit" class="btn ghost">Close</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="db-dialog" class="db-dialog">
+    <form method="dialog">
+      <h2>Database</h2>
+      <div id="db-tables" class="db-tables" aria-label="Tables"></div>
+      <p class="dialog-song" id="db-page"></p>
+      <div id="db-grid" class="db-grid" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" id="db-prev">Previous</button>
+        <button type="button" class="btn ghost" id="db-next">Next</button>
         <button type="submit" class="btn ghost">Close</button>
       </div>
     </form>
@@ -277,7 +328,15 @@
         <span>Genre</span>
         <input type="text" id="album-edit-genre" placeholder="Leave blank to keep each track" />
       </label>
-      <p class="dialog-song" id="album-edit-hint">A blank year or genre is left as it is on each track.</p>
+      <div class="album-suggest">
+        <button type="button" class="btn ghost" id="album-suggest">Suggest from MusicBrainz</button>
+        <p class="dialog-song" id="album-suggest-result" hidden></p>
+        <div class="album-suggest-actions" id="album-suggest-actions" hidden>
+          <button type="button" class="btn tiny" id="album-use-year" hidden>Use year</button>
+          <button type="button" class="btn tiny" id="album-use-genre" hidden>Use genre</button>
+        </div>
+      </div>
+      <p class="dialog-song" id="album-edit-hint">A blank year or genre is left as it is on each track. A MusicBrainz suggestion fills the form only. Save writes it.</p>
       <p class="dialog-song" id="album-edit-shelf" hidden></p>
       <div class="dialog-actions">
         <button type="button" class="btn ghost" id="album-edit-cancel">Cancel</button>
@@ -318,6 +377,13 @@
         <span>Notes</span>
         <input type="text" id="edit-notes" placeholder="Optional note" />
       </label>
+      <div class="album-suggest">
+        <button type="button" class="btn ghost" id="song-suggest">Look up on MusicBrainz</button>
+        <p class="dialog-song" id="song-suggest-result" hidden></p>
+        <div class="album-suggest-actions" id="song-suggest-actions" hidden>
+          <button type="button" class="btn tiny" id="song-use-year" hidden>Use year</button>
+        </div>
+      </div>
       <div id="edit-candidates" class="candidates"></div>
       <div class="dialog-actions">
         <button type="button" class="btn ghost" id="edit-cancel" value="cancel">Cancel</button>
@@ -326,6 +392,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=42"></script>
+  <script src="/static/app.js?v=52"></script>
 </body>
 </html>

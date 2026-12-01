@@ -18,8 +18,18 @@
   const lookupResultTitle = $("lookup-result-title");
   const lookupResultDetail = $("lookup-result-detail");
   const playerBar = $("player-bar");
+  const youtubeBar = $("youtube-bar");
   const player = $("player");
-  const nowPlaying = $("now-playing");
+  const nowBox = $("now-box");
+  const nowBoxArt = $("now-box-art");
+  const nowBoxTitle = $("now-box-title");
+  const nowBoxAlbum = $("now-box-album");
+  const nowBoxYear = $("now-box-year");
+  const nowBoxArtist = $("now-box-artist");
+  const nowBoxInfo = $("now-box-info");
+  const aboutCache = new Map();
+  const aboutPending = new Map();
+  let aboutRequest = 0;
   const queuePanel = $("queue-panel");
   const queueList = $("queue-list");
   const queueCount = $("queue-count");
@@ -29,6 +39,11 @@
   const outputSelect = $("output-select");
   const up2DevicesWrap = $("up2stream-devices-wrap");
   const up2DevicesEl = $("up2stream-devices");
+  const groupVolume = $("group-volume");
+  const groupVolumeSlider = $("group-volume-slider");
+  const groupVolumeValue = $("group-volume-value");
+  const deviceAddForm = $("device-add");
+  const deviceAddToggle = $("device-add-toggle");
   const up2Hint = $("up2stream-hint");
   const receiverInput = $("receiver-input");
   const receiverPower = $("btn-receiver-power");
@@ -55,6 +70,15 @@
   const albumEditYear = $("album-edit-year");
   const albumEditGenre = $("album-edit-genre");
   const albumEditShelf = $("album-edit-shelf");
+  const albumSuggestBtn = $("album-suggest");
+  const albumSuggestResult = $("album-suggest-result");
+  const albumSuggestActions = $("album-suggest-actions");
+  const albumUseYear = $("album-use-year");
+  const albumUseGenre = $("album-use-genre");
+  const songSuggestBtn = $("song-suggest");
+  const songSuggestResult = $("song-suggest-result");
+  const songSuggestActions = $("song-suggest-actions");
+  const songUseYear = $("song-use-year");
   const editSongLabel = $("edit-song-label");
   const editCandidates = $("edit-candidates");
 
@@ -80,6 +104,11 @@
   let remoteDurationSecs = 0;
   let volumeDraggingId = null;
   let volumeSaveTimers = {};
+  let groupVolumeDragging = false;
+  let groupVolumePointer = false;
+  let groupVolumeAnchor = null;
+  let groupVolumeSaveTimer = null;
+  let groupVolumeDragTimer = null;
   let playerGroupHostId = "";
   let editingDeviceId = null;
   const REMOTE_FETCH_WAIT_MS = 6000;
@@ -233,15 +262,45 @@
     const remote = outputIsRemote();
     up2DevicesWrap.hidden = !remote;
     up2Hint.hidden = !remote;
+    if (!remote) setDeviceAddOpen(false);
+    else deviceAddToggle.hidden = !deviceAddForm.hidden;
   }
 
   function selectedDeviceNames() {
     return playerDevices.filter((d) => d.selected).map((d) => d.name);
   }
 
+  function checkedDevices() {
+    return playerDevices.filter((d) => d.selected);
+  }
+
+  function syncHostDevice() {
+    const selected = checkedDevices();
+    return selected.find((d) => d.id === playerGroupHostId) || selected[0] || null;
+  }
+
+  function deviceVolume(device) {
+    const vol = Number(device && device.volume);
+    return Number.isFinite(vol) ? Math.round(vol) : null;
+  }
+
+  function syncGroupVolume() {
+    const selected = checkedDevices();
+    const show = selected.length >= 2;
+    groupVolume.hidden = !show;
+    if (!show || groupVolumeDragging) return;
+    const vol = deviceVolume(syncHostDevice());
+    groupVolumeSlider.disabled = vol == null;
+    if (vol == null) return;
+    groupVolumeSlider.value = String(vol);
+    groupVolumeValue.textContent = String(vol);
+    groupVolumeAnchor = vol;
+  }
+
   function renderDevices() {
+    syncGroupVolume();
     if (!playerDevices.length) {
-      up2DevicesEl.innerHTML = `<p class="device-host">No speakers yet. Add a name and IP below.</p>`;
+      up2DevicesEl.innerHTML = `<p class="device-host">No speakers yet.</p>`;
       return;
     }
     up2DevicesEl.innerHTML = playerDevices
@@ -292,10 +351,15 @@
       if (volumeDraggingId === prev.id) {
         next.volume = prev.volume;
         next.mute = prev.mute;
+      } else if (groupVolumeDragging && prev.selected) {
+        next.volume = prev.volume;
       }
       return next;
     });
-    if (editingDeviceId) return;
+    if (editingDeviceId) {
+      syncGroupVolume();
+      return;
+    }
     renderDevices();
   }
 
@@ -366,7 +430,14 @@
   }
 
   function showNowPlaying(song) {
-    nowPlaying.innerHTML = `${coverHtml(song.album_id, song.cover, "play")}<span class="now-playing-text">${escapeHtml(song.artist)} — ${escapeHtml(song.title)}</span>`;
+    renderNowPlayingBox({
+      title: song.title || "",
+      album: song.album || "",
+      year: song.year,
+      artist: song.artist || "",
+      artHtml: coverHtml(song.album_id, song.cover, "now"),
+      library: true,
+    });
     playerBar.hidden = false;
     playingId = song.id;
     isPaused = false;
@@ -380,6 +451,7 @@
     syncPauseButton();
     renderRows();
     renderQueue();
+    placePlayerBar();
   }
 
   function queueItem(song) {
@@ -387,6 +459,8 @@
       id: song.id,
       artist: song.artist || "",
       title: song.title || "",
+      album: song.album || "",
+      year: song.year ?? null,
       album_id: song.album_id || null,
       cover: song.cover || null,
     };
@@ -398,6 +472,8 @@
         id: item.id,
         artist: item.artist,
         title: item.title,
+        album: item.album || "",
+        year: item.year ?? null,
         album_id: item.album_id || null,
         cover: item.cover || null,
         duration_secs: null,
@@ -776,16 +852,11 @@
   }
 
   function renderStats(payload) {
-    const counts = payload.counts || {};
     const items = [
       ["Artists", payload.artists ?? 0],
       ["Albums", payload.albums ?? 0],
       ["Tracks", payload.tracks ?? 0],
-      ["Verified", payload.verified || 0],
-      ["High", counts.high || 0],
-      ["Medium", counts.medium || 0],
-      ["Low", counts.low || 0],
-      ["Missing", counts.missing || 0],
+      ["Verified", payload.verified ?? 0],
     ];
     const chips = items
       .map(
@@ -815,6 +886,112 @@
     }
   }
 
+  const DB_PAGE = 50;
+  let dbTables = [];
+  let dbName = "";
+  let dbOffset = 0;
+  let dbRequest = 0;
+
+  function renderDbTables() {
+    const el = $("db-tables");
+    if (!dbTables.length) {
+      el.innerHTML = `<p class="dialog-song">No tables.</p>`;
+      return;
+    }
+    el.innerHTML = dbTables
+      .map((table) => {
+        const on = table.name === dbName;
+        return `<button type="button" class="btn tiny db-table${on ? " is-active" : ""}" data-table="${escapeHtml(table.name)}" aria-pressed="${on ? "true" : "false"}">${escapeHtml(table.name)} <span class="db-count">${table.rows}</span></button>`;
+      })
+      .join("");
+  }
+
+  function dbCellText(value) {
+    if (value === null || value === undefined) return "";
+    if (typeof value === "object") return JSON.stringify(value);
+    return String(value);
+  }
+
+  function renderDbPage(page) {
+    const total = page.total || 0;
+    const offset = page.offset || 0;
+    const columns = page.columns || [];
+    const rows = page.rows || [];
+    const start = total ? offset + 1 : 0;
+    const end = offset + rows.length;
+    $("db-page").textContent = total ? `${start}–${end} of ${total}` : "No rows";
+    $("db-prev").disabled = offset <= 0;
+    $("db-next").disabled = offset + rows.length >= total;
+    const grid = $("db-grid");
+    if (!columns.length) {
+      grid.innerHTML = `<p class="dialog-song">No columns.</p>`;
+      return;
+    }
+    const head = columns.map((col) => `<th>${escapeHtml(col)}</th>`).join("");
+    const body = rows.length
+      ? rows
+          .map(
+            (row) =>
+              `<tr>${columns
+                .map((col) => `<td>${escapeHtml(dbCellText(row[col]))}</td>`)
+                .join("")}</tr>`
+          )
+          .join("")
+      : `<tr><td class="db-empty" colspan="${columns.length}">No rows.</td></tr>`;
+    grid.innerHTML = `<table class="db-rows"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+    const listed = dbTables.find((table) => table.name === page.name);
+    if (listed) listed.rows = total;
+    renderDbTables();
+  }
+
+  async function loadDbPage() {
+    const request = ++dbRequest;
+    const name = dbName;
+    const offset = dbOffset;
+    const grid = $("db-grid");
+    if (!name) {
+      grid.innerHTML = `<p class="dialog-song">No tables.</p>`;
+      $("db-page").textContent = "";
+      $("db-prev").disabled = true;
+      $("db-next").disabled = true;
+      return;
+    }
+    $("db-prev").disabled = true;
+    $("db-next").disabled = true;
+    grid.innerHTML = `<p class="dialog-song">Loading…</p>`;
+    try {
+      const page = await api(
+        `/api/catalog/tables/${encodeURIComponent(name)}?offset=${offset}&limit=${DB_PAGE}`
+      );
+      if (request !== dbRequest) return;
+      renderDbPage(page);
+    } catch (err) {
+      if (request !== dbRequest) return;
+      $("db-prev").disabled = offset <= 0;
+      $("db-next").disabled = false;
+      grid.innerHTML = `<p class="dialog-song">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  async function openDatabase() {
+    closeOptionsMenu();
+    $("db-dialog").showModal();
+    $("db-grid").innerHTML = `<p class="dialog-song">Loading…</p>`;
+    $("db-page").textContent = "";
+    try {
+      const data = await api("/api/catalog/tables");
+      dbTables = data.tables || [];
+      if (!dbName || !dbTables.some((table) => table.name === dbName)) {
+        dbName = dbTables[0] ? dbTables[0].name : "";
+      }
+      dbOffset = 0;
+      renderDbTables();
+      await loadDbPage();
+    } catch (err) {
+      $("db-grid").innerHTML = `<p class="dialog-song">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
   function escapeHtml(s) {
     return String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -832,9 +1009,101 @@
     return `<img class="art art-${size}" alt="" src="/api/art/albums/${id}" />`;
   }
 
-  function setNowPlayingLabel(text) {
-    nowPlaying.innerHTML = `<span class="now-playing-text">${escapeHtml(text || "")}</span>`;
+  function placePlayerBar() {
+    const playing = Boolean(playingId || currentStation || currentYoutube);
+    const anchor = playing ? nowBox : youtubeBar;
+    anchor.insertAdjacentElement("afterend", playerBar);
   }
+
+  function setNowPlayingLabel() {
+    hideNowPlayingBox();
+    placePlayerBar();
+  }
+
+  function renderNowPlayingBox({ title, album, year, artist, artHtml, library = false }) {
+    nowBox.hidden = false;
+    nowBoxArt.innerHTML = artHtml || `<span class="art art-now art-empty" aria-hidden="true"></span>`;
+    nowBoxTitle.textContent = title || "";
+    const albumText = String(album || "").trim();
+    const yearText = year == null || year === "" ? "" : String(year).trim();
+    const artistText = String(artist || "").trim();
+    nowBoxAlbum.hidden = !albumText;
+    nowBoxAlbum.textContent = albumText;
+    nowBoxYear.hidden = !yearText;
+    nowBoxYear.textContent = yearText;
+    nowBoxArtist.hidden = !artistText;
+    nowBoxArtist.textContent = artistText;
+    nowBoxInfo.hidden = !library;
+  }
+
+  function hideNowPlayingBox() {
+    nowBox.hidden = true;
+    nowBoxArt.replaceChildren();
+    nowBoxTitle.textContent = "";
+    nowBoxAlbum.textContent = "";
+    nowBoxYear.textContent = "";
+    nowBoxArtist.textContent = "";
+    nowBoxAlbum.hidden = true;
+    nowBoxYear.hidden = true;
+    nowBoxArtist.hidden = true;
+    nowBoxInfo.hidden = true;
+  }
+
+  function renderAbout(payload) {
+    $("about-title").textContent = payload.title || "About this track";
+    const meta = [payload.artist_name, payload.album, payload.year].filter((part) => part);
+    $("about-meta").textContent = meta.join(" · ");
+    const song = payload.song
+      ? `<section class="about-section"><h3>About the song</h3><p>${escapeHtml(payload.song)}</p></section>`
+      : "";
+    const artist = payload.artist
+      ? `<section class="about-section"><h3>About the artist</h3><p>${escapeHtml(payload.artist)}</p></section>`
+      : "";
+    const empty = !song && !artist ? `<p class="dialog-song">No background note is available for this track.</p>` : "";
+    const unsure = payload.confidence === "low" && (song || artist)
+      ? `<p class="dialog-song">This may be incomplete.</p>`
+      : "";
+    $("about-body").innerHTML = `<div class="about-body">${song}${artist}${empty}${unsure}<p class="about-credit">Written by the model. It may be wrong.</p></div>`;
+  }
+
+  async function openAbout() {
+    if (!playingId) return;
+    const songId = playingId;
+    const request = ++aboutRequest;
+    const dialog = $("about-dialog");
+    $("about-title").textContent = nowBoxTitle.textContent || "About this track";
+    const meta = [nowBoxArtist.textContent, nowBoxAlbum.textContent].filter((part) => part);
+    $("about-meta").textContent = meta.join(" · ");
+    if (!dialog.open) dialog.showModal();
+    const cached = aboutCache.get(songId);
+    if (cached) {
+      renderAbout(cached);
+      return;
+    }
+    $("about-body").innerHTML = `<p class="dialog-song">Loading…</p>`;
+    let pending = aboutPending.get(songId);
+    if (!pending) {
+      pending = api(`/api/songs/${encodeURIComponent(songId)}/about`, { method: "POST" })
+        .then((data) => {
+          aboutCache.set(songId, data);
+          return data;
+        })
+        .finally(() => aboutPending.delete(songId));
+      aboutPending.set(songId, pending);
+    }
+    try {
+      const data = await pending;
+      if (request !== aboutRequest || !dialog.open) return;
+      renderAbout(data);
+    } catch (err) {
+      if (request !== aboutRequest || !dialog.open) return;
+      $("about-body").innerHTML = `<p class="dialog-song">${escapeHtml(err.message)}</p>`;
+    }
+  }
+
+  nowBoxInfo.addEventListener("click", () => {
+    openAbout();
+  });
 
   document.body.addEventListener(
     "error",
@@ -1097,7 +1366,27 @@
       // id may change if filename year changed
       songs[idx] = updated;
     }
+    if (playingId && (playingId === id || playingId === updated.id) && !nowBox.hidden) {
+      const yearText = updated.year == null || updated.year === "" ? "" : String(updated.year);
+      nowBoxYear.hidden = !yearText;
+      nowBoxYear.textContent = yearText;
+      const queued = queue.find((item) => item.id === id || item.id === updated.id);
+      if (queued) {
+        queued.year = updated.year ?? null;
+        saveQueue();
+      }
+    }
     return updated;
+  }
+
+  function mbCandidateButton(c) {
+    return `
+      <button type="button" class="candidate" data-year="${c.year ?? ""}"
+        data-artist="${escapeHtml(c.artist || "")}"
+        data-title="${escapeHtml(c.title || "")}">
+        <span>MB · ${c.year ?? "?"} · score ${c.score ?? "?"} · ${escapeHtml(c.artist || "")}${c.artist ? " — " : ""}${escapeHtml(c.title || "")}</span>
+        <span>${escapeHtml(c.release_hint || "")}</span>
+      </button>`;
   }
 
   function openEdit(song) {
@@ -1110,6 +1399,7 @@
     editYear.value = song.year ?? "";
     editGenre.value = song.genre || "";
     editNotes.value = song.notes || "";
+    clearSongSuggest();
 
     const parts = [];
     const oi = song.openai;
@@ -1124,19 +1414,10 @@
         </button>`);
     }
     const cands = song.candidates || [];
-    parts.push(
-      ...cands.slice(0, 6).map(
-        (c) => `
-          <button type="button" class="candidate" data-year="${c.year}"
-            data-title="${escapeHtml(c.title || "")}">
-            <span>MB · ${c.year} · score ${c.score ?? "?"} · ${escapeHtml(c.title || "")}</span>
-            <span>${escapeHtml(c.release_hint || "")}</span>
-          </button>`
-      )
-    );
+    parts.push(...cands.slice(0, 6).map(mbCandidateButton));
     editCandidates.innerHTML = parts.length
       ? parts.join("")
-      : `<p class="dialog-song">No saved suggestions. Type the fields below.</p>`;
+      : `<p class="dialog-song">No saved suggestions. Look up MusicBrainz or type the fields below.</p>`;
     dialog.showModal();
   }
 
@@ -1288,6 +1569,8 @@
   $("edit-cancel").addEventListener("click", () => dialog.close());
 
   let albumEditState = null;
+  let albumSuggest = null;
+  let songSuggest = null;
 
   function sharedField(values) {
     const uniq = [...new Set(values)];
@@ -1314,6 +1597,7 @@
     albumEditArtist.value = albumArtist;
     albumEditYear.value = year;
     albumEditGenre.value = genre;
+    clearAlbumSuggest();
     if (collection) {
       albumEditShelf.hidden = false;
       albumEditShelf.textContent = `This album stays under ${collection} because of its folder. Album title, year, and genre are saved.`;
@@ -1331,6 +1615,107 @@
   });
 
   $("album-edit-cancel").addEventListener("click", () => albumDialog.close());
+
+  function clearAlbumSuggest() {
+    albumSuggest = null;
+    albumSuggestResult.hidden = true;
+    albumSuggestResult.textContent = "";
+    albumSuggestActions.hidden = true;
+    albumUseYear.hidden = true;
+    albumUseGenre.hidden = true;
+  }
+
+  function albumSuggestLine(data) {
+    const who = [data.release, data.artist].filter(Boolean).join(" — ");
+    const what = [data.year, data.genre].filter((value) => value != null && value !== "").join(" · ");
+    const body = [who, what].filter(Boolean).join(" · ");
+    return body ? `MusicBrainz: ${body}` : "MusicBrainz: no matching album";
+  }
+
+  albumSuggestBtn.addEventListener("click", async () => {
+    if (!albumEditState) return;
+    albumSuggestBtn.disabled = true;
+    setStatus("Looking up album on MusicBrainz…");
+    try {
+      const data = await api(`/api/library/albums/${albumEditState.id}/suggest`, {
+        method: "POST",
+        body: JSON.stringify({
+          album: albumEditTitle.value.trim(),
+          album_artist: albumEditArtist.value.trim(),
+        }),
+      });
+      albumSuggest = data;
+      const hasYear = data.year != null && data.year !== "";
+      const hasGenre = !!(data.genre || "").trim();
+      albumSuggestResult.hidden = false;
+      albumSuggestResult.textContent = hasYear || hasGenre
+        ? albumSuggestLine(data)
+        : "MusicBrainz: no matching album";
+      albumUseYear.hidden = !hasYear;
+      albumUseGenre.hidden = !hasGenre;
+      albumSuggestActions.hidden = !hasYear && !hasGenre;
+      setStatus("");
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      albumSuggestBtn.disabled = false;
+    }
+  });
+
+  albumUseYear.addEventListener("click", () => {
+    if (albumSuggest && albumSuggest.year != null) albumEditYear.value = String(albumSuggest.year);
+  });
+
+  albumUseGenre.addEventListener("click", () => {
+    if (albumSuggest && albumSuggest.genre) albumEditGenre.value = albumSuggest.genre;
+  });
+
+  function clearSongSuggest() {
+    songSuggest = null;
+    songSuggestResult.hidden = true;
+    songSuggestResult.textContent = "";
+    songSuggestActions.hidden = true;
+    songUseYear.hidden = true;
+  }
+
+  songSuggestBtn.addEventListener("click", async () => {
+    if (!editingId) return;
+    const artist = editArtist.value.trim();
+    const title = editTitle.value.trim();
+    if (!artist || !title) {
+      setStatus("Artist and title are required", true);
+      return;
+    }
+    songSuggestBtn.disabled = true;
+    setStatus("Looking up song on MusicBrainz…");
+    try {
+      const data = await api(`/api/songs/${editingId}/suggest`, {
+        method: "POST",
+        body: JSON.stringify({ artist, title }),
+      });
+      songSuggest = data;
+      const hasYear = data.year != null && data.year !== "";
+      const cands = data.candidates || [];
+      songSuggestResult.hidden = false;
+      songSuggestResult.textContent = hasYear
+        ? `MusicBrainz: ${data.year}${data.confidence ? ` · ${data.confidence}` : ""}`
+        : (cands.length ? "MusicBrainz: pick a match below" : "MusicBrainz: no matching recording");
+      songUseYear.hidden = !hasYear;
+      songSuggestActions.hidden = !hasYear;
+      editCandidates.innerHTML = cands.length
+        ? cands.slice(0, 6).map(mbCandidateButton).join("")
+        : `<p class="dialog-song">No MusicBrainz matches. Type the fields below.</p>`;
+      setStatus("");
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      songSuggestBtn.disabled = false;
+    }
+  });
+
+  songUseYear.addEventListener("click", () => {
+    if (songSuggest && songSuggest.year != null) editYear.value = String(songSuggest.year);
+  });
 
   albumEditForm.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1756,6 +2141,81 @@
     if (data.group_host_id) playerGroupHostId = data.group_host_id;
   }
 
+  function paintDeviceVolume(id, volume) {
+    const row = up2DevicesEl.querySelector(`[data-device-id="${id}"]`);
+    if (!row) return;
+    const slider = row.querySelector("[data-action='volume-device']");
+    const label = row.querySelector(".device-vol");
+    if (slider) slider.value = String(volume);
+    if (label) label.textContent = String(volume);
+  }
+
+  function queueGroupVolumeSave() {
+    clearTimeout(groupVolumeSaveTimer);
+    groupVolumeSaveTimer = setTimeout(() => {
+      const jobs = checkedDevices().map((device) => {
+        const volume = deviceVolume(device);
+        if (volume == null) return Promise.resolve();
+        return api("/api/player/volume", {
+          method: "POST",
+          body: JSON.stringify({ device_id: device.id, volume }),
+        });
+      });
+      Promise.all(jobs).catch((err) => setStatus(err.message, true));
+    }, 120);
+  }
+
+  function releaseGroupVolumeDrag() {
+    clearTimeout(groupVolumeDragTimer);
+    groupVolumeDragTimer = setTimeout(() => {
+      groupVolumeDragging = false;
+    }, 400);
+  }
+
+  function onGroupVolumeInput() {
+    const next = Number(groupVolumeSlider.value);
+    if (!Number.isFinite(next)) return;
+    if (!groupVolumePointer) {
+      groupVolumeDragging = true;
+      releaseGroupVolumeDrag();
+    }
+    if (groupVolumeAnchor == null) groupVolumeAnchor = next;
+    const delta = next - groupVolumeAnchor;
+    groupVolumeAnchor = next;
+    groupVolumeValue.textContent = String(next);
+    if (!delta) return;
+    checkedDevices().forEach((device) => {
+      const current = deviceVolume(device);
+      if (current == null) return;
+      const updated = Math.max(0, Math.min(100, current + delta));
+      device.volume = updated;
+      paintDeviceVolume(device.id, updated);
+    });
+    queueGroupVolumeSave();
+  }
+
+  groupVolumeSlider.addEventListener("pointerdown", (e) => {
+    if (groupVolumeSlider.disabled) return;
+    groupVolumePointer = true;
+    groupVolumeDragging = true;
+    clearTimeout(groupVolumeDragTimer);
+    if (e.pointerId != null) groupVolumeSlider.setPointerCapture(e.pointerId);
+  });
+  groupVolumeSlider.addEventListener("pointerup", () => {
+    groupVolumePointer = false;
+    releaseGroupVolumeDrag();
+  });
+  groupVolumeSlider.addEventListener("pointercancel", () => {
+    groupVolumePointer = false;
+    releaseGroupVolumeDrag();
+  });
+  groupVolumeSlider.addEventListener("lostpointercapture", () => {
+    if (!groupVolumePointer) return;
+    groupVolumePointer = false;
+    releaseGroupVolumeDrag();
+  });
+  groupVolumeSlider.addEventListener("input", onGroupVolumeInput);
+
   up2DevicesEl.addEventListener("pointerdown", (e) => {
     const slider = e.target.closest("[data-action='volume-device']");
     if (!slider) return;
@@ -1794,8 +2254,10 @@
       const row = selectBox.closest("[data-device-id]");
       const device = playerDevices.find((d) => d.id === row.dataset.deviceId);
       if (device) device.selected = selectBox.checked;
+      syncGroupVolume();
       try {
         await persistSelection();
+        syncGroupVolume();
       } catch (err) {
         setStatus(err.message, true);
       }
@@ -1819,6 +2281,38 @@
       await loadPlayerConfig();
     } catch (err) {
       setStatus(err.message, true);
+    }
+  });
+
+  function setDeviceAddOpen(open) {
+    deviceAddForm.hidden = !open;
+    deviceAddToggle.hidden = open || !outputIsRemote();
+    deviceAddToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) deviceAddForm.reset();
+    else deviceAddForm.querySelector('[name="name"]').focus();
+  }
+
+  deviceAddToggle.addEventListener("click", () => setDeviceAddOpen(true));
+  $("device-add-cancel").addEventListener("click", () => setDeviceAddOpen(false));
+
+  deviceAddForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = deviceAddForm.querySelector('[name="name"]').value.trim();
+    const host = deviceAddForm.querySelector('[name="host"]').value.trim();
+    const submit = deviceAddForm.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+      await api("/api/player/devices", {
+        method: "POST",
+        body: JSON.stringify({ name, host }),
+      });
+      setDeviceAddOpen(false);
+      await loadPlayerConfig();
+      setStatus(`Added ${name}`);
+    } catch (err) {
+      setStatus(err.message, true);
+    } finally {
+      submit.disabled = false;
     }
   });
 
@@ -2030,6 +2524,29 @@
     loadLibraryStats();
   });
 
+  $("btn-database").addEventListener("click", () => {
+    openDatabase();
+  });
+
+  $("db-tables").addEventListener("click", (e) => {
+    const button = e.target.closest("[data-table]");
+    if (!button || button.dataset.table === dbName) return;
+    dbName = button.dataset.table;
+    dbOffset = 0;
+    renderDbTables();
+    loadDbPage();
+  });
+
+  $("db-prev").addEventListener("click", () => {
+    dbOffset = Math.max(0, dbOffset - DB_PAGE);
+    loadDbPage();
+  });
+
+  $("db-next").addEventListener("click", () => {
+    dbOffset += DB_PAGE;
+    loadDbPage();
+  });
+
   document.addEventListener("click", (e) => {
     if (!optionsMenu.open || optionsMenu.contains(e.target)) return;
     closeOptionsMenu();
@@ -2185,6 +2702,10 @@
     playingId = null;
     isPaused = false;
     setNowPlayingLabel(station.name);
+    renderNowPlayingBox({
+      title: station.name || "",
+      artHtml: `<span class="art art-now art-empty" aria-hidden="true"></span>`,
+    });
     playerBar.hidden = false;
     scrubber.disabled = true;
     timeElapsed.textContent = "LIVE";
@@ -2253,6 +2774,14 @@
   function showYoutubeNowPlaying(video) {
     const label = video.channel ? `${video.channel} — ${video.title}` : video.title;
     setNowPlayingLabel(label);
+    const videoId = String(video.id || "").replace(/[^A-Za-z0-9_-]/g, "");
+    renderNowPlayingBox({
+      title: video.title || "",
+      artist: video.channel || "",
+      artHtml: videoId
+        ? `<img class="art art-now" alt="" src="https://i.ytimg.com/vi/${videoId}/hqdefault.jpg" />`
+        : `<span class="art art-now art-empty" aria-hidden="true"></span>`,
+    });
     playerBar.hidden = false;
     playingId = null;
     isPaused = false;

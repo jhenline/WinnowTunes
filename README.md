@@ -56,7 +56,7 @@ Then open **Radio**, **Local music**, or **YouTube**.
 
 ### Local music
 
-Browse by **Artist**, **Album**, or **Tracks**. Search matches artist, title, album, or album artist. Filter by year confidence, sort the table, and show or hide columns.
+Browse by **Artist**, **Album**, or **Tracks**. Search matches artist, title, album, or album artist. Filter by all songs, not verified, verified, or missing a year. Sort the table, and show or hide columns.
 
 - **Play** starts a song. **Queue** adds it.
 - **Play all** and **Shuffle all** replace the queue with the songs currently shown and start the first one.
@@ -92,12 +92,12 @@ These live in the options menu.
 | Action | What it does |
 |--------|----------------|
 | **Library stats** | Artist, album, and track counts, year-confidence totals, and most-played tracks and artists |
-| **Fix tags** | Shows the year field, Verify, and Edit on each track, and shows the Confidence and Source columns |
+| **Fix tags** | Shows the year field, Verify, and Edit on each track, and shows the Confidence and Source columns. Edit and Edit album can look up MusicBrainz |
 | **Fetch art** | Saves a cover for up to 50 albums that do not have one yet, and writes `folder.jpg` beside each of those albums |
 | **Rescan / Ingest** | Adds files in `music/` that are not in the library yet. Does not change tags |
 | **Match CSV** | Upload `artist,song_title` rows and download the ones found in the library |
 
-**Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Verify** accepts the current year without changing it. A song with no year cannot be verified.
+**Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Look up on MusicBrainz** fills the song form with a year and matching recordings, and **Suggest from MusicBrainz** does the same for an album year and genre. Neither writes until **Save & verify**. **Verify** accepts the current year without changing it. A song with no year cannot be verified.
 
 Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`.
 
@@ -111,7 +111,7 @@ Covers are taken from a picture already next to the album, then from a picture e
 | `low` | Tag or filename fallback, or a weak match |
 | `missing` | No year found |
 
-These values are records of earlier lookups. The player does not look up a year or genre for you. Rescan only indexes new files.
+These values are records of earlier lookups. Edit and Edit album can ask MusicBrainz for a suggestion, and nothing is written until you save. Rescan only indexes new files.
 
 ---
 

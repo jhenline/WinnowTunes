@@ -70,7 +70,11 @@ CREATE TABLE IF NOT EXISTS tracks (
     bitrate_kbps INTEGER,
     mtime_ns INTEGER,
     size INTEGER,
-    verified INTEGER NOT NULL DEFAULT 0
+    verified INTEGER NOT NULL DEFAULT 0,
+    about_song TEXT,
+    about_artist TEXT,
+    about_confidence TEXT,
+    about_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS track_genres (
@@ -131,6 +135,9 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     if "verified" not in track_columns:
         con.execute("ALTER TABLE tracks ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
         _backfill_verified(con)
+    for column in ("about_song", "about_artist", "about_confidence", "about_at"):
+        if column not in track_columns:
+            con.execute(f"ALTER TABLE tracks ADD COLUMN {column} TEXT")
 
 
 def _backfill_verified(con: sqlite3.Connection) -> None:
@@ -173,6 +180,96 @@ def set_track_verified(path: str, verified: bool) -> bool:
             cur = con.execute(
                 "UPDATE tracks SET verified = ? WHERE path = ?",
                 (1 if verified else 0, abs_path),
+            )
+            con.commit()
+            return cur.rowcount > 0
+        finally:
+            con.close()
+
+
+def _about_note(row: sqlite3.Row) -> dict:
+    confidence = row["about_confidence"] or "low"
+    if confidence not in ("high", "medium", "low"):
+        confidence = "low"
+    return {
+        "song": (row["about_song"] or "").strip(),
+        "artist": (row["about_artist"] or "").strip(),
+        "confidence": confidence,
+    }
+
+
+def load_track_about(track_id: str) -> dict | None:
+    """Return a stored about-note for this track.
+
+    A note already saved for another file of the same artist and title is copied
+    onto this track so that file does not need its own API call.
+    """
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            row = con.execute(
+                """
+                SELECT t.about_song, t.about_artist, t.about_confidence, t.about_at,
+                       COALESCE(a.name, '') AS artist, COALESCE(t.title, '') AS title
+                FROM tracks t
+                LEFT JOIN artists a ON a.id = t.artist_id
+                WHERE t.id = ?
+                """,
+                (track_id,),
+            ).fetchone()
+            if not row:
+                return None
+            if row["about_at"]:
+                return _about_note(row)
+            artist_key = name_key(row["artist"])
+            title_key = name_key(row["title"])
+            if not artist_key or not title_key:
+                return None
+            others = con.execute(
+                """
+                SELECT t.about_song, t.about_artist, t.about_confidence,
+                       COALESCE(a.name, '') AS artist, COALESCE(t.title, '') AS title
+                FROM tracks t
+                LEFT JOIN artists a ON a.id = t.artist_id
+                WHERE t.id != ? AND t.about_at IS NOT NULL
+                """,
+                (track_id,),
+            ).fetchall()
+            for other in others:
+                if name_key(other["artist"]) != artist_key or name_key(other["title"]) != title_key:
+                    continue
+                note = _about_note(other)
+                con.execute(
+                    """
+                    UPDATE tracks
+                    SET about_song = ?, about_artist = ?, about_confidence = ?, about_at = ?
+                    WHERE id = ?
+                    """,
+                    (note["song"], note["artist"], note["confidence"], utc_now_iso(), track_id),
+                )
+                con.commit()
+                return note
+            return None
+        finally:
+            con.close()
+
+
+def save_track_about(track_id: str, song: str, artist: str, confidence: str) -> bool:
+    """Store a successful about-note. A missing track is left alone."""
+    if confidence not in ("high", "medium", "low"):
+        confidence = "low"
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            cur = con.execute(
+                """
+                UPDATE tracks
+                SET about_song = ?, about_artist = ?, about_confidence = ?, about_at = ?
+                WHERE id = ?
+                """,
+                ((song or "").strip(), (artist or "").strip(), confidence, utc_now_iso(), track_id),
             )
             con.commit()
             return cur.rowcount > 0
@@ -456,8 +553,8 @@ def path_for_id(song_id: str) -> str | None:
             con.close()
 
 
-def library_facts() -> dict:
-    """Artist, album, and track totals, plus artist, title, and year for each track."""
+def library_counts() -> dict:
+    """Artist, album, track, and verified totals."""
     with _lock:
         con = connect()
         try:
@@ -473,22 +570,86 @@ def library_facts() -> dict:
                 """
             ).fetchone()["n"]
             albums = con.execute("SELECT COUNT(*) AS n FROM albums").fetchone()["n"]
-            rows = con.execute(
-                """
-                SELECT COALESCE(a.name, '') AS artist,
-                       COALESCE(t.title, '') AS title,
-                       t.year,
-                       t.verified
-                FROM tracks t
-                LEFT JOIN artists a ON a.id = t.artist_id
-                """
-            ).fetchall()
+            tracks = con.execute("SELECT COUNT(*) AS n FROM tracks").fetchone()["n"]
+            verified = con.execute(
+                "SELECT COUNT(*) AS n FROM tracks WHERE verified = 1"
+            ).fetchone()["n"]
             return {
                 "artists": int(artists),
                 "albums": int(albums),
-                "tracks": len(rows),
+                "tracks": int(tracks),
+                "verified": int(verified),
+            }
+        finally:
+            con.close()
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _user_tables(con: sqlite3.Connection) -> list[str]:
+    return [
+        row["name"]
+        for row in con.execute(
+            """
+            SELECT name FROM sqlite_master
+            WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+            ORDER BY name
+            """
+        )
+    ]
+
+
+def _json_value(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
+def list_catalog_tables() -> list[dict]:
+    """User tables in the catalog, with a row count for each."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            tables = []
+            for name in _user_tables(con):
+                quoted = _quote_ident(name)
+                n = con.execute(f"SELECT COUNT(*) AS n FROM {quoted}").fetchone()["n"]
+                tables.append({"name": name, "rows": int(n)})
+            return tables
+        finally:
+            con.close()
+
+
+def catalog_table_page(name: str, offset: int = 0, limit: int = 50) -> dict | None:
+    """One page of rows from a catalog table. None when the name is not a user table."""
+    offset = max(0, int(offset))
+    limit = max(1, min(int(limit), 200))
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            if name not in set(_user_tables(con)):
+                return None
+            quoted = _quote_ident(name)
+            columns = [
+                row["name"] for row in con.execute(f"PRAGMA table_info({quoted})")
+            ]
+            total = int(con.execute(f"SELECT COUNT(*) AS n FROM {quoted}").fetchone()["n"])
+            rows = con.execute(
+                f"SELECT * FROM {quoted} ORDER BY rowid LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+            return {
+                "name": name,
+                "columns": columns,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
                 "rows": [
-                    (row["artist"], row["title"], row["year"], bool(row["verified"]))
+                    {key: _json_value(row[key]) for key in row.keys()}
                     for row in rows
                 ],
             }
@@ -617,8 +778,11 @@ def list_artists(*, unverified_only: bool = False) -> list[dict]:
                     (
                         SELECT COUNT(*) FROM tracks t
                         LEFT JOIN albums al ON al.id = t.album_id
-                        WHERE (t.artist_id = a.id OR al.album_artist_id = a.id)
-                          AND t.verified = 0
+                        WHERE t.verified = 0
+                          AND (
+                            al.album_artist_id = a.id
+                            OR (t.album_id IS NULL AND t.artist_id = a.id)
+                          )
                     ) AS unverified_count
                 FROM artists a
                 WHERE (
@@ -634,8 +798,11 @@ def list_artists(*, unverified_only: bool = False) -> list[dict]:
                    AND EXISTS (
                         SELECT 1 FROM tracks t
                         LEFT JOIN albums al ON al.id = t.album_id
-                        WHERE (t.artist_id = a.id OR al.album_artist_id = a.id)
-                          AND t.verified = 0
+                        WHERE t.verified = 0
+                          AND (
+                            al.album_artist_id = a.id
+                            OR (t.album_id IS NULL AND t.artist_id = a.id)
+                          )
                    )
                 """
             sql += " ORDER BY a.name_key"
