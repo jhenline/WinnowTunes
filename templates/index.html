@@ -16,7 +16,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=45" />
+  <link rel="stylesheet" href="/static/app.css?v=46" />
 </head>
 <body>
   <div class="page">
@@ -65,13 +65,26 @@
         <div class="now-box-art" id="now-box-art"></div>
         <div class="now-box-copy" aria-live="polite">
           <div class="now-box-kicker-row">
-            <span class="now-box-kicker">Now Playing</span>
-            <button type="button" class="now-box-info" id="now-box-info" hidden aria-label="About this track">i</button>
+            <span class="now-box-kicker" id="now-box-kicker">Now Playing</span>
+            <span class="now-box-kicker-actions">
+              <button type="button" class="now-box-lookup" id="now-box-lookup" hidden aria-label="Check if this song is in the library">
+                <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                  <circle cx="10.5" cy="10.5" r="6.5"></circle>
+                  <path d="M15.5 15.5 L21 21"></path>
+                </svg>
+              </button>
+              <button type="button" class="now-box-info" id="now-box-info" hidden aria-label="About this track">i</button>
+            </span>
           </div>
           <p class="now-box-title" id="now-box-title"></p>
           <p class="now-box-album" id="now-box-album" hidden></p>
           <p class="now-box-year" id="now-box-year" hidden></p>
           <p class="now-box-artist" id="now-box-artist" hidden></p>
+          <p class="now-box-own" id="now-box-own" hidden></p>
+          <div class="now-box-own-actions" id="now-box-own-actions" hidden>
+            <button type="button" class="btn tiny primary" id="now-box-own-add">Add</button>
+            <button type="button" class="btn tiny" id="now-box-own-dismiss">Not now</button>
+          </div>
         </div>
       </div>
       <div class="player-scrub">
@@ -91,7 +104,10 @@
     </section>
 
     <details class="output-bar" id="output-bar">
-      <summary class="output-summary">Output</summary>
+      <summary class="output-summary">
+        <span class="step-kicker"><span class="step-num">1</span> Output</span>
+        <span class="output-dest" id="output-dest">Browser</span>
+      </summary>
       <div class="output-body">
         <div class="field output-field">
           <label for="output-select">Send to</label>
@@ -121,8 +137,17 @@
       </div>
     </details>
 
-    <details class="radio-bar" id="radio-bar">
-      <summary class="output-summary">Radio</summary>
+    <section class="source-section" id="source-section">
+      <div class="source-head">
+        <span class="step-kicker"><span class="step-num">2</span> Source</span>
+        <div class="source-tabs" id="source-tabs" role="tablist" aria-label="Source">
+          <button type="button" class="source-tab" id="source-tab-radio" role="tab" aria-selected="false" aria-controls="radio-panel" tabindex="-1" data-source="radio">Radio</button>
+          <button type="button" class="source-tab" id="source-tab-library" role="tab" aria-selected="true" aria-controls="library-panel" tabindex="0" data-source="library">Local music</button>
+          <button type="button" class="source-tab" id="source-tab-youtube" role="tab" aria-selected="false" aria-controls="youtube-panel" tabindex="-1" data-source="youtube">YouTube</button>
+        </div>
+      </div>
+
+      <div class="source-panel radio-bar" id="radio-panel" role="tabpanel" aria-labelledby="source-tab-radio" hidden>
       <div class="output-body radio-body">
         <form id="radio-search-form" class="radio-search" autocomplete="off">
           <input id="radio-search" type="search" placeholder="Station name…" aria-label="Search radio stations" />
@@ -134,11 +159,14 @@
           <span class="radio-label">Favorites</span>
           <div class="radio-list" id="radio-favorites"></div>
         </div>
+        <div class="radio-favorites">
+          <span class="radio-label">To buy</span>
+          <div class="radio-list" id="to-buy"></div>
+        </div>
       </div>
-    </details>
+      </div>
 
-    <details class="library-bar" id="library-bar">
-      <summary class="output-summary">Local music</summary>
+      <div class="source-panel library-bar" id="library-panel" role="tabpanel" aria-labelledby="source-tab-library">
       <section class="toolbar" aria-label="Filters">
         <div class="field search">
           <span class="search-label">
@@ -228,10 +256,9 @@
           </tbody>
         </table>
       </section>
-    </details>
+      </div>
 
-    <details class="youtube-bar" id="youtube-bar">
-      <summary class="output-summary">YouTube</summary>
+      <div class="source-panel youtube-bar" id="youtube-panel" role="tabpanel" aria-labelledby="source-tab-youtube" hidden>
       <div class="output-body radio-body">
         <form id="youtube-form" class="radio-search" autocomplete="off">
           <input id="youtube-url" type="url" placeholder="Paste a YouTube link…" aria-label="YouTube link" />
@@ -239,7 +266,8 @@
         </form>
         <p class="output-hint" id="youtube-status" hidden></p>
       </div>
-    </details>
+      </div>
+    </section>
 
     <div class="player-bar" id="player-bar" hidden>
       <div class="player-top">
@@ -278,10 +306,10 @@
       <h2>Directions</h2>
       <div class="directions-body">
         <p>Choose Output first. Browser plays on this page. UP2STREAM plays on the checked speakers. Add a speaker with its name and IP address. With more than one speaker checked, they sync through the Living Room speaker.</p>
-        <p>Then open Radio, Local music, or YouTube.</p>
+        <p>Then choose a Source tab: Radio, Local music, or YouTube.</p>
         <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
         <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
-        <p>Local music: search lists albums by artist unless Songs is selected. Filter and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when Local music is closed.</p>
+        <p>Local music: search lists albums by artist unless Songs is selected. Filter and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when you switch Source tabs.</p>
         <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, the database, tag editing, album art, rescan, and CSV matching.</p>
       </div>
       <div class="dialog-actions">
@@ -398,6 +426,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=52"></script>
+  <script src="/static/app.js?v=53"></script>
 </body>
 </html>

@@ -179,6 +179,12 @@ body::before {
   gap: 0.5rem;
 }
 
+.now-box-kicker-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
 .now-box-info {
   flex-shrink: 0;
   width: 1.35rem;
@@ -199,8 +205,39 @@ body::before {
   background: var(--player-btn-hover);
 }
 
-.now-box-info[hidden] {
+.now-box-info[hidden],
+.now-box-lookup[hidden] {
   display: none !important;
+}
+
+.now-box-lookup {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 1.35rem;
+  height: 1.35rem;
+  padding: 0;
+  border: 1px solid var(--player-btn-line);
+  border-radius: 50%;
+  background: var(--player-btn);
+  color: var(--walnut-ink);
+  cursor: pointer;
+}
+
+.now-box-lookup svg {
+  width: 0.85rem;
+  height: 0.85rem;
+  display: block;
+}
+
+.now-box-lookup:hover {
+  background: var(--player-btn-hover);
+}
+
+.now-box-lookup:disabled {
+  cursor: default;
+  opacity: 0.6;
 }
 
 .now-box-kicker {
@@ -237,6 +274,39 @@ body::before {
 .now-box-artist {
   font-size: 0.9rem;
   color: var(--player-muted);
+}
+
+.now-box-own {
+  margin: 0.45rem 0 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: pre-line;
+}
+
+.now-box-own.is-owned {
+  color: #d7e7c4;
+}
+
+.now-box-own.is-missing {
+  color: #f6e2b8;
+}
+
+.now-box-own[hidden],
+.now-box-own-actions[hidden] {
+  display: none !important;
+}
+
+.now-box-own-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.4rem;
+}
+
+.now-box-own-actions .btn.tiny {
+  background: var(--surface);
+  color: var(--ink);
 }
 
 .hero-stats {
@@ -607,6 +677,7 @@ body::before {
 
 .output-summary::after {
   content: "";
+  flex: 0 0 auto;
   width: 0.4rem;
   height: 0.4rem;
   border-right: 2px solid currentColor;
@@ -614,19 +685,114 @@ body::before {
   transform: rotate(45deg) translateY(-0.12rem);
 }
 
-.output-bar[open] > .output-summary::after,
-.radio-bar[open] > .output-summary::after,
-.library-bar[open] > .output-summary::after,
-.youtube-bar[open] > .output-summary::after {
+.output-bar[open] > .output-summary::after {
   transform: rotate(-135deg) translateY(-0.12rem);
 }
 
-.radio-bar,
-.library-bar,
-.youtube-bar {
+.step-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.step-num {
+  display: grid;
+  place-items: center;
+  width: 1.2rem;
+  height: 1.2rem;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.output-dest {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  text-transform: none;
+  letter-spacing: normal;
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.source-section {
   margin-bottom: 0.75rem;
   background: var(--surface-2);
   border: 1px solid var(--line);
+}
+
+.source-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.source-head .step-kicker {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.source-tab {
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--line);
+  padding: 0.28rem 0.55rem;
+  cursor: pointer;
+}
+
+.source-tab + .source-tab {
+  margin-left: -1px;
+}
+
+.source-tab[aria-selected="true"] {
+  position: relative;
+  z-index: 1;
+  color: var(--on-accent);
+  background: var(--accent);
+  border-color: var(--accent-deep);
+}
+
+.source-tab:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+  position: relative;
+  z-index: 1;
+}
+
+.source-panel[hidden] {
+  display: none !important;
+}
+
+.source-section .radio-bar,
+.source-section .library-bar,
+.source-section .youtube-bar {
+  margin-bottom: 0;
+  background: transparent;
+  border: 0;
 }
 
 .library-bar > .toolbar,
@@ -1598,5 +1764,18 @@ dialog h2 {
 
   .toolbar {
     grid-template-columns: 1fr;
+  }
+
+  .source-head {
+    align-items: stretch;
+  }
+
+  .source-tabs {
+    width: 100%;
+  }
+
+  .source-tab {
+    flex: 1;
+    text-align: center;
   }
 }

@@ -20,15 +20,21 @@
   const lookupResultTitle = $("lookup-result-title");
   const lookupResultDetail = $("lookup-result-detail");
   const playerBar = $("player-bar");
-  const youtubeBar = $("youtube-bar");
+  const sourceSection = $("source-section");
   const player = $("player");
   const nowBox = $("now-box");
   const nowBoxArt = $("now-box-art");
+  const nowBoxKicker = $("now-box-kicker");
   const nowBoxTitle = $("now-box-title");
   const nowBoxAlbum = $("now-box-album");
   const nowBoxYear = $("now-box-year");
   const nowBoxArtist = $("now-box-artist");
   const nowBoxInfo = $("now-box-info");
+  const nowBoxLookup = $("now-box-lookup");
+  const nowBoxOwn = $("now-box-own");
+  const nowBoxOwnActions = $("now-box-own-actions");
+  const nowBoxOwnAdd = $("now-box-own-add");
+  let radioNowQuery = null;
   const aboutCache = new Map();
   const aboutPending = new Map();
   let aboutRequest = 0;
@@ -112,9 +118,12 @@
   let groupVolumeSaveTimer = null;
   let groupVolumeDragTimer = null;
   let playerGroupHostId = "";
+  let playerDevices = [];
   let editingDeviceId = null;
   const REMOTE_FETCH_WAIT_MS = 6000;
   const OUTPUT_STORAGE_KEY = "coda.output";
+  const SOURCE_STORAGE_KEY = "coda.source";
+  const SOURCE_IDS = ["radio", "library", "youtube"];
 
   const COLUMN_DEFS = [
     { id: "art", label: "Cover" },
@@ -262,12 +271,65 @@
     }
   }
 
+  function outputDestinationLabel() {
+    if (!outputIsRemote()) return "Browser";
+    const names = selectedDeviceNames();
+    return names.length ? names.join(", ") : "UP2STREAM";
+  }
+
+  function syncOutputDest() {
+    const dest = $("output-dest");
+    if (dest) dest.textContent = outputDestinationLabel();
+  }
+
   function syncOutputUi() {
     const remote = outputIsRemote();
     up2DevicesWrap.hidden = !remote;
     up2Hint.hidden = !remote;
     if (!remote) setDeviceAddOpen(false);
     else deviceAddToggle.hidden = !deviceAddForm.hidden;
+    syncOutputDest();
+  }
+
+  function setSource(id, { focus = false } = {}) {
+    const source = SOURCE_IDS.includes(id) ? id : "library";
+    localStorage.setItem(SOURCE_STORAGE_KEY, source);
+    SOURCE_IDS.forEach((name) => {
+      const tab = $(`source-tab-${name}`);
+      const panel = $(`${name}-panel`);
+      const on = name === source;
+      if (tab) {
+        tab.setAttribute("aria-selected", on ? "true" : "false");
+        tab.tabIndex = on ? 0 : -1;
+        if (on && focus) tab.focus();
+      }
+      if (panel) panel.hidden = !on;
+    });
+  }
+
+  function initSourceTabs() {
+    setSource(localStorage.getItem(SOURCE_STORAGE_KEY) || "library");
+    const tabs = $("source-tabs");
+    if (!tabs) return;
+    tabs.addEventListener("click", (e) => {
+      const tab = e.target.closest("[data-source]");
+      if (!tab || !tabs.contains(tab)) return;
+      setSource(tab.dataset.source);
+    });
+    tabs.addEventListener("keydown", (e) => {
+      const tab = e.target.closest("[data-source]");
+      if (!tab || !tabs.contains(tab)) return;
+      const i = SOURCE_IDS.indexOf(tab.dataset.source);
+      if (i < 0) return;
+      let next = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (i + 1) % SOURCE_IDS.length;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (i - 1 + SOURCE_IDS.length) % SOURCE_IDS.length;
+      else if (e.key === "Home") next = 0;
+      else if (e.key === "End") next = SOURCE_IDS.length - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      setSource(SOURCE_IDS[next], { focus: true });
+    });
   }
 
   function selectedDeviceNames() {
@@ -303,6 +365,7 @@
 
   function renderDevices() {
     syncGroupVolume();
+    syncOutputDest();
     if (!playerDevices.length) {
       up2DevicesEl.innerHTML = `<p class="device-host">No speakers yet.</p>`;
       return;
@@ -403,6 +466,7 @@
 
   async function stopPlayback({ notifyDevice = true, ungroup = false } = {}) {
     playbackEpoch += 1;
+    stopRadioNowPlaying();
     currentStation = null;
     currentYoutube = null;
     suppressQueueAdvance = true;
@@ -556,6 +620,7 @@
 
   async function playSong(song) {
     const epoch = playbackEpoch;
+    stopRadioNowPlaying();
     currentStation = null;
     currentYoutube = null;
     renderRadio();
@@ -1015,7 +1080,8 @@
 
   function placePlayerBar() {
     const playing = Boolean(playingId || currentStation || currentYoutube);
-    const anchor = playing ? nowBox : youtubeBar;
+    const anchor = playing ? nowBox : sourceSection;
+    if (!anchor) return;
     anchor.insertAdjacentElement("afterend", playerBar);
   }
 
@@ -1024,9 +1090,11 @@
     placePlayerBar();
   }
 
-  function renderNowPlayingBox({ title, album, year, artist, artHtml, library = false }) {
+  function renderNowPlayingBox({ title, album, year, artist, artHtml, library = false, kicker = "Now Playing", lookup = false }) {
     nowBox.hidden = false;
     nowBoxArt.innerHTML = artHtml || `<span class="art art-now art-empty" aria-hidden="true"></span>`;
+    if (nowBoxKicker) nowBoxKicker.textContent = kicker || "Now Playing";
+    if (nowBoxLookup) nowBoxLookup.hidden = !lookup;
     nowBoxTitle.textContent = title || "";
     const albumText = String(album || "").trim();
     const yearText = year == null || year === "" ? "" : String(year).trim();
@@ -1043,6 +1111,7 @@
   function hideNowPlayingBox() {
     nowBox.hidden = true;
     nowBoxArt.replaceChildren();
+    if (nowBoxKicker) nowBoxKicker.textContent = "Now Playing";
     nowBoxTitle.textContent = "";
     nowBoxAlbum.textContent = "";
     nowBoxYear.textContent = "";
@@ -1051,6 +1120,26 @@
     nowBoxYear.hidden = true;
     nowBoxArtist.hidden = true;
     nowBoxInfo.hidden = true;
+    if (nowBoxLookup) nowBoxLookup.hidden = true;
+    radioNowQuery = null;
+    clearOwnPrompt();
+  }
+
+  function clearOwnPrompt() {
+    if (!nowBoxOwn) return;
+    nowBoxOwn.hidden = true;
+    nowBoxOwn.textContent = "";
+    nowBoxOwn.classList.remove("is-owned", "is-missing");
+    if (nowBoxOwnActions) nowBoxOwnActions.hidden = true;
+  }
+
+  function showOwnPrompt(message, { ask = false, tone = "" } = {}) {
+    if (!nowBoxOwn) return;
+    nowBoxOwn.hidden = false;
+    nowBoxOwn.textContent = message;
+    nowBoxOwn.classList.toggle("is-owned", tone === "owned");
+    nowBoxOwn.classList.toggle("is-missing", tone === "missing");
+    if (nowBoxOwnActions) nowBoxOwnActions.hidden = !ask;
   }
 
   function renderAbout(payload) {
@@ -2191,6 +2280,7 @@
       body: JSON.stringify({ ids }),
     });
     if (data.group_host_id) playerGroupHostId = data.group_host_id;
+    syncOutputDest();
   }
 
   function paintDeviceVolume(id, volume) {
@@ -2669,6 +2759,7 @@
   const savedOutput = localStorage.getItem(OUTPUT_STORAGE_KEY);
   outputSelect.value = savedOutput === "up2stream" ? "up2stream" : "browser";
   syncOutputUi();
+  initSourceTabs();
   loadPlayerConfig();
   loadReceiver();
 
@@ -2733,6 +2824,175 @@
     renderRadio();
   }
 
+  const toBuyList = $("to-buy");
+  let toBuy = [];
+
+  function renderToBuy() {
+    if (!toBuyList) return;
+    toBuyList.innerHTML = toBuy.length
+      ? toBuy.map((item) => `
+        <div class="radio-row" data-buy-id="${escapeHtml(item.id)}">
+          <div class="radio-meta">
+            <strong>${escapeHtml(item.artist)} — ${escapeHtml(item.title)}</strong>
+            <span>${escapeHtml(item.station || "")}</span>
+          </div>
+          <div class="radio-actions">
+            <button type="button" class="btn tiny" data-buy-action="remove">Remove</button>
+          </div>
+        </div>`).join("")
+      : `<p class="device-host">No songs to buy.</p>`;
+  }
+
+  async function loadToBuy() {
+    const data = await api("/api/library/to-buy");
+    toBuy = data.items || [];
+    renderToBuy();
+  }
+
+  if (nowBoxLookup) {
+    nowBoxLookup.addEventListener("click", async () => {
+      const query = radioNowQuery;
+      if (!query || !query.artist || !query.title) return;
+      nowBoxLookup.disabled = true;
+      try {
+        const data = await api("/api/radio/library-check", {
+          method: "POST",
+          body: JSON.stringify(query),
+        });
+        if (data.found) {
+          showOwnPrompt("You Own This Track", { tone: "owned" });
+        } else {
+          const buyArtist = data.buy_artist || query.artist;
+          const buyTitle = data.buy_title || query.title;
+          radioNowQuery = { ...query, artist: buyArtist, title: buyTitle };
+          const named = buyTitle && buyTitle !== query.title ? `\n${buyArtist} — ${buyTitle}` : "";
+          showOwnPrompt(`You Don't Own This Track, Add it to buy list?${named}`, { ask: true, tone: "missing" });
+        }
+      } catch (err) {
+        showOwnPrompt(err.message, { tone: "missing" });
+      } finally {
+        nowBoxLookup.disabled = false;
+      }
+    });
+  }
+
+  if (nowBoxOwnAdd) {
+    nowBoxOwnAdd.addEventListener("click", async () => {
+      const query = radioNowQuery;
+      if (!query || !query.artist || !query.title) return;
+      nowBoxOwnAdd.disabled = true;
+      try {
+        const data = await api("/api/radio/library-check", {
+          method: "POST",
+          body: JSON.stringify({ ...query, add: true }),
+        });
+        if (data.found) {
+          showOwnPrompt("You Own This Track", { tone: "owned" });
+        } else if (data.added) {
+          const item = data.item || {};
+          const line = [item.artist, item.title].filter(Boolean).join(" — ");
+          showOwnPrompt(line ? `Added to the buy list\n${line}` : "Added to the buy list", { tone: "missing" });
+          await loadToBuy();
+        } else {
+          showOwnPrompt("Already on the buy list", { tone: "missing" });
+        }
+      } catch (err) {
+        showOwnPrompt(err.message, { tone: "missing" });
+      } finally {
+        nowBoxOwnAdd.disabled = false;
+      }
+    });
+  }
+
+  const nowBoxOwnDismiss = $("now-box-own-dismiss");
+  if (nowBoxOwnDismiss) {
+    nowBoxOwnDismiss.addEventListener("click", () => clearOwnPrompt());
+  }
+
+  if (toBuyList) {
+    toBuyList.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-buy-action='remove']");
+      if (!btn) return;
+      const row = btn.closest("[data-buy-id]");
+      const id = row && row.dataset.buyId;
+      if (!id) return;
+      try {
+        await api(`/api/library/to-buy/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await loadToBuy();
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    });
+  }
+
+  let radioNowTimer = null;
+  let radioNowToken = 0;
+  let radioNowKey = "";
+
+  function stopRadioNowPlaying() {
+    radioNowToken += 1;
+    radioNowKey = "";
+    if (radioNowTimer) {
+      clearTimeout(radioNowTimer);
+      radioNowTimer = null;
+    }
+  }
+
+  function emptyNowArt() {
+    return `<span class="art art-now art-empty" aria-hidden="true"></span>`;
+  }
+
+  function applyRadioNowPlaying(station, data) {
+    if (!currentStation || currentStation.stream_url !== station.stream_url) return;
+    const track = data && data.track;
+    if (!track || (!track.artist && !track.title)) return;
+    const key = String(track.performance_id || `${track.artist}|${track.title}`);
+    if (key === radioNowKey) return;
+    radioNowKey = key;
+    clearOwnPrompt();
+    const queryArtist = track.query_artist || track.artist || "";
+    const queryTitle = track.query_title || track.title || "";
+    radioNowQuery = queryArtist && queryTitle
+      ? { artist: queryArtist, title: queryTitle, station: station.name || "" }
+      : null;
+    renderNowPlayingBox({
+      title: track.title || station.name || "",
+      album: track.album || "",
+      year: track.year,
+      artist: track.artist || "",
+      kicker: station.name || "Now Playing",
+      lookup: Boolean(radioNowQuery),
+      artHtml: track.art
+        ? `<img class="art art-now" alt="" src="${escapeHtml(track.art)}" />`
+        : emptyNowArt(),
+    });
+    const line = [track.artist, track.title].filter(Boolean).join(" — ");
+    if (line) setStatus(line);
+  }
+
+  function startRadioNowPlaying(station) {
+    stopRadioNowPlaying();
+    const token = radioNowToken;
+    const tick = async () => {
+      if (token !== radioNowToken || !currentStation || currentStation.stream_url !== station.stream_url) return;
+      let again = false;
+      try {
+        const data = await api(`/api/radio/now-playing?stream_url=${encodeURIComponent(station.stream_url)}`);
+        if (token !== radioNowToken || !currentStation || currentStation.stream_url !== station.stream_url) return;
+        if (data && data.available) {
+          again = true;
+          applyRadioNowPlaying(station, data);
+        }
+      } catch {
+        again = true;
+      }
+      if (again && token === radioNowToken && currentStation && currentStation.stream_url === station.stream_url) {
+        radioNowTimer = setTimeout(tick, 25000);
+      }
+    };
+    tick();
+  }
+
   async function playStation(station) {
     if (!station) return;
     if (station.hls && outputIsRemote()) {
@@ -2756,7 +3016,8 @@
     setNowPlayingLabel(station.name);
     renderNowPlayingBox({
       title: station.name || "",
-      artHtml: `<span class="art art-now art-empty" aria-hidden="true"></span>`,
+      kicker: station.name || "Now Playing",
+      artHtml: emptyNowArt(),
     });
     playerBar.hidden = false;
     scrubber.disabled = true;
@@ -2768,6 +3029,7 @@
       player.src = data.stream_url;
       await player.play();
     }
+    startRadioNowPlaying(station);
   }
 
   radioSearchForm.addEventListener("submit", async (e) => {
@@ -2924,5 +3186,6 @@
     playerBar.hidden = false;
   }
   loadRadioFavorites().catch((err) => showRadioStatus(err.message, true));
+  loadToBuy().catch((err) => showRadioStatus(err.message, true));
   loadSongs();
 })();

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -13,6 +15,13 @@ from music_lib import ROOT
 FAVORITES_FILE = os.path.join(ROOT, "radio_favorites.json")
 RADIO_BROWSER = "https://de1.api.radio-browser.info"
 USER_AGENT = "Coda/1.0"
+NOW_PLAYING_TTL = 15.0
+KDGL_STREAM = "https://live.amperwave.net/direct/alphacorporate-kdglfmaac-imc4"
+KDGL_NOW_PLAYING = "https://api-nowplaying.amperwave.net/prt/nowplaying/2/3/4271/nowplaying.json"
+_cache_lock = threading.Lock()
+_track_cache: dict[str, tuple[float, dict | None]] = {}
+_art_urls: dict[str, str] = {}
+_art_cache: dict[str, tuple[str, bytes]] = {}
 
 SEEDED = [
     {
@@ -34,6 +43,7 @@ SEEDED = [
         "codec": "AAC",
         "country": "United States",
         "hls": False,
+        "now_playing_url": KDGL_NOW_PLAYING,
     },
 ]
 
@@ -145,11 +155,63 @@ def _write_favorites(items: list[dict]) -> None:
     os.replace(tmp, FAVORITES_FILE)
 
 
+def known_now_playing_url(favorite_id: str | None, stream: str) -> str | None:
+    """Now-playing feed for a station we know, even if the favorite has no URL yet."""
+    if favorite_id == "eagle1069" or stream == KDGL_STREAM:
+        return KDGL_NOW_PLAYING
+    return None
+
+
+def _allowed_now_playing(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc == "api-nowplaying.amperwave.net"
+        and parsed.path.startswith("/prt/nowplaying/")
+        and parsed.path.endswith("/nowplaying.json")
+    )
+
+
+def _allowed_art(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    return parsed.scheme == "https" and parsed.netloc == "enrichment.amperwave.net" and parsed.path.startswith("/image/")
+
+
+def _annotate(item: dict) -> dict:
+    out = dict(item)
+    known = known_now_playing_url(out.get("id"), out.get("stream_url") or "")
+    stored = (out.get("now_playing_url") or "").strip()
+    if known:
+        out["now_playing_url"] = known
+    elif stored and _allowed_now_playing(stored):
+        out["now_playing_url"] = stored
+    else:
+        out.pop("now_playing_url", None)
+    return out
+
+
+def resolve_now_playing_url(stream: str) -> str | None:
+    """Feed URL for a stream, from the saved station or the known KDGL mount."""
+    for item in favorites():
+        if item.get("stream_url") != stream:
+            continue
+        stored = (item.get("now_playing_url") or "").strip()
+        if stored and _allowed_now_playing(stored):
+            return stored
+        break
+    return known_now_playing_url(None, stream)
+
+
 def favorites() -> list[dict]:
     if not os.path.exists(FAVORITES_FILE):
-        _write_favorites([dict(item) for item in SEEDED])
-        return [dict(item) for item in SEEDED]
-    return _read_favorites()
+        seeded = [_annotate(dict(item)) for item in SEEDED]
+        _write_favorites(seeded)
+        return seeded
+    raw = _read_favorites()
+    items = [_annotate(item) for item in raw]
+    if items != raw:
+        _write_favorites(items)
+    return items
 
 
 def add_favorite(station: dict) -> dict:
@@ -161,16 +223,19 @@ def add_favorite(station: dict) -> dict:
             return item
         if item.get("stream_url") == url:
             return item
-    saved = {
-        "id": os.urandom(4).hex(),
-        "name": (station.get("name") or "Station").strip()[:120],
-        "stream_url": url,
-        "homepage": (station.get("homepage") or "").strip(),
-        "stationuuid": uuid,
-        "codec": station.get("codec") or "",
-        "country": station.get("country") or "",
-        "hls": is_hls(url, bool(station.get("hls"))),
-    }
+    saved = _annotate(
+        {
+            "id": os.urandom(4).hex(),
+            "name": (station.get("name") or "Station").strip()[:120],
+            "stream_url": url,
+            "homepage": (station.get("homepage") or "").strip(),
+            "stationuuid": uuid,
+            "codec": station.get("codec") or "",
+            "country": station.get("country") or "",
+            "hls": is_hls(url, bool(station.get("hls"))),
+            "now_playing_url": (station.get("now_playing_url") or "").strip(),
+        }
+    )
     items.append(saved)
     _write_favorites(items)
     return saved
@@ -182,3 +247,96 @@ def remove_favorite(favorite_id: str) -> None:
     if len(kept) == len(items):
         raise ValueError("Favorite not found")
     _write_favorites(kept)
+
+
+def _parse_performance(data: object) -> dict | None:
+    if not isinstance(data, dict):
+        raise RadioError("Now playing returned invalid data")
+    items = data.get("performances")
+    if not isinstance(items, list) or not items:
+        return None
+    item = items[0]
+    if not isinstance(item, dict):
+        return None
+    artist = str(item.get("artist") or "").strip()
+    title = str(item.get("title") or "").strip()
+    if not artist and not title:
+        return None
+    image = str(item.get("mediumimage") or item.get("largeimage") or item.get("smallimage") or "").strip()
+    if not _allowed_art(image):
+        image = ""
+    raw_id = item.get("id")
+    performance_id = str(raw_id).strip() if raw_id is not None else ""
+    if not performance_id.isdigit():
+        performance_id = ""
+    return {
+        "performance_id": performance_id,
+        "artist": artist,
+        "title": title,
+        "started_at": str(item.get("time") or "").strip(),
+        "image_url": image,
+    }
+
+
+def fetch_now_playing(url: str) -> dict | None:
+    """Current track from an Amperwave now-playing feed. None when the list is empty."""
+    if not _allowed_now_playing(url):
+        raise RadioError("Now playing source rejected")
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _track_cache.get(url)
+        if cached and now - cached[0] < NOW_PLAYING_TTL:
+            return cached[1]
+    data = _get_json(url)
+    track = _parse_performance(data)
+    with _cache_lock:
+        _track_cache[url] = (time.monotonic(), track)
+        if track and track.get("performance_id") and track.get("image_url"):
+            _art_urls[track["performance_id"]] = track["image_url"]
+    return track
+
+
+def _fetch_art(url: str) -> tuple[str, bytes]:
+    if not _allowed_art(url):
+        raise RadioError("Artwork host rejected")
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=8.0) as resp:
+            final = urllib.parse.urlparse(resp.geturl())
+            if final.scheme != "https" or final.netloc not in {"enrichment.amperwave.net", "images.amperwave.net"}:
+                raise RadioError("Artwork host rejected")
+            ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";", 1)[0].strip().lower()
+            if ctype not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+                raise RadioError("Artwork was not an image")
+            body = resp.read(2_000_001)
+    except urllib.error.HTTPError as e:
+        raise RadioError(f"Artwork HTTP {e.code}") from e
+    except urllib.error.URLError as e:
+        raise RadioError(f"Artwork unreachable: {e.reason}") from e
+    except TimeoutError as e:
+        raise RadioError("Artwork timed out") from e
+    if len(body) > 2_000_000:
+        raise RadioError("Artwork was too large")
+    if not body:
+        raise RadioError("Artwork was empty")
+    return ctype, body
+
+
+def now_playing_art(performance_id: str) -> tuple[str, bytes]:
+    """Image bytes for a track this process has already fetched."""
+    safe = (performance_id or "").strip()
+    if not safe.isdigit():
+        raise ValueError("Unknown artwork")
+    with _cache_lock:
+        cached = _art_cache.get(safe)
+        if cached:
+            return cached
+        url = _art_urls.get(safe, "")
+    if not url:
+        raise ValueError("Unknown artwork")
+    ctype, body = _fetch_art(url)
+    with _cache_lock:
+        _art_cache[safe] = (ctype, body)
+        while len(_art_cache) > 8:
+            _art_cache.pop(next(iter(_art_cache)))
+    return ctype, body

@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 
 from album_art import ensure_album_art, fill_album_art
 from combined_lookup import run_combined_lookup
-from csv_match import match_csv_rows, matches_to_csv, parse_query_rows
+from csv_match import find_best_match, match_csv_rows, matches_to_csv, parse_query_rows
 from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre, suggest_album
 from catalog import (
     album_for_track_path,
@@ -38,8 +38,11 @@ from catalog import (
     list_catalog_tables,
     list_artists,
     load_track_about,
+    add_to_buy,
+    list_to_buy,
     query_track_tags,
     record_play,
+    remove_to_buy,
     mark_paths_verified,
     save_track_about,
     set_track_verified,
@@ -87,9 +90,12 @@ from up2stream import ungroup as up2_ungroup
 from radio import RadioError
 from radio import add_favorite as radio_add_favorite
 from radio import favorites as radio_favorites
+from radio import fetch_now_playing as radio_fetch_now_playing
 from radio import is_hls as radio_is_hls
+from radio import now_playing_art as radio_now_playing_art
 from radio import register_click as radio_register_click
 from radio import remove_favorite as radio_remove_favorite
+from radio import resolve_now_playing_url as radio_resolve_now_playing
 from radio import search as radio_search
 from radio import stream_url as radio_stream_url
 from yamaha import YamahaError
@@ -118,6 +124,7 @@ _player_state: dict[str, Any] = {
     "media_url": None,
     "fetched_ids": set(),
 }
+_match_songs_cache: tuple[float, list[dict]] = (0.0, [])
 
 app = FastAPI(title="Coda", docs_url="/api/docs")
 templates = Jinja2Templates(directory=TEMPLATES_DIR)
@@ -256,6 +263,13 @@ class RadioPlayBody(BaseModel):
     stationuuid: str | None = None
     output: Literal["browser", "up2stream"] = "browser"
     hls: bool = False
+
+
+class RadioLibraryCheckBody(BaseModel):
+    artist: str = Field(min_length=1, max_length=200)
+    title: str = Field(min_length=1, max_length=200)
+    station: str = Field(default="", max_length=120)
+    add: bool = False
 
 
 class YouTubePlayBody(BaseModel):
@@ -1380,6 +1394,161 @@ def api_radio_play(body: RadioPlayBody):
     if body.output == "up2stream":
         result.update(_play_url_on_selected(url))
     return result
+
+
+def _library_year(tags: dict) -> int | None:
+    text = str(tags.get("date") or tags.get("originalyear") or "").strip()
+    if len(text) >= 4 and text[:4].isdigit():
+        year = int(text[:4])
+        if 1900 <= year <= 2100:
+            return year
+    return None
+
+
+def _library_match_songs() -> list[dict]:
+    """Artist/title rows for fuzzy radio matching. Rebuilt at most once a minute."""
+    global _match_songs_cache
+    now = time.monotonic()
+    cached_at, cached = _match_songs_cache
+    if cached and now - cached_at < 60:
+        return cached
+    songs = []
+    for _path, tags in query_track_tags():
+        songs.append(
+            {
+                "artist": tags.get("artist") or "",
+                "title": tags.get("title") or "",
+                "album": tags.get("album") or "",
+                "year": _library_year(tags),
+                "album_id": tags.get("album_id"),
+                "cover": tags.get("cover"),
+            }
+        )
+    _match_songs_cache = (now, songs)
+    return songs
+
+
+def _present_radio_track(raw: dict) -> dict:
+    """Prefer a library hit when the station's cart title is a shortened form."""
+    query_artist = raw.get("artist") or ""
+    query_title = raw.get("title") or ""
+    match = find_best_match(query_artist, query_title, _library_match_songs())
+    artist = query_artist
+    title = query_title
+    album = ""
+    year = None
+    art = ""
+    matched = False
+    if match:
+        matched = True
+        artist = match.get("artist") or artist
+        title = match.get("title") or title
+        album = match.get("album") or ""
+        year = match.get("year")
+        album_id = match.get("album_id")
+        if match.get("cover") == "present" and album_id:
+            art = f"/api/art/albums/{int(album_id)}"
+    performance_id = raw.get("performance_id") or ""
+    if not art and performance_id and raw.get("image_url"):
+        art = f"/api/radio/now-playing/art/{performance_id}"
+    return {
+        "performance_id": performance_id,
+        "artist": artist,
+        "title": title,
+        "query_artist": query_artist,
+        "query_title": query_title,
+        "album": album,
+        "year": year,
+        "started_at": raw.get("started_at") or "",
+        "art": art,
+        "matched": matched,
+    }
+
+
+@app.get("/api/radio/now-playing")
+def api_radio_now_playing(stream_url: str = ""):
+    try:
+        url = radio_stream_url(stream_url)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    source = radio_resolve_now_playing(url)
+    if not source:
+        return {"available": False, "track": None}
+    try:
+        raw = radio_fetch_now_playing(source)
+    except RadioError as e:
+        raise HTTPException(502, str(e)) from e
+    if not raw:
+        return {"available": True, "track": None}
+    return {"available": True, "track": _present_radio_track(raw)}
+
+
+@app.post("/api/radio/library-check")
+def api_radio_library_check(body: RadioLibraryCheckBody):
+    match = find_best_match(body.artist, body.title, _library_match_songs())
+    if match:
+        return {
+            "found": True,
+            "song": {
+                "artist": match.get("artist") or "",
+                "title": match.get("title") or "",
+                "album": match.get("album") or "",
+                "year": match.get("year"),
+            },
+        }
+    buy_artist = body.artist.strip()
+    buy_title = body.title.strip()
+    if body.add:
+        try:
+            completed = _mb.complete_cart_title(buy_artist, buy_title)
+        except Exception:
+            completed = None
+        if completed:
+            buy_title = completed
+        try:
+            item, added = add_to_buy(buy_artist, buy_title, body.station)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return {"found": False, "added": added, "item": item}
+    try:
+        completed = _mb.complete_cart_title(buy_artist, buy_title)
+    except Exception:
+        completed = None
+    if completed:
+        buy_title = completed
+    return {
+        "found": False,
+        "added": False,
+        "buy_artist": buy_artist,
+        "buy_title": buy_title,
+    }
+
+
+@app.get("/api/library/to-buy")
+def api_to_buy():
+    return {"items": list_to_buy()}
+
+
+@app.delete("/api/library/to-buy/{item_id}")
+def api_to_buy_delete(item_id: int):
+    if not remove_to_buy(item_id):
+        raise HTTPException(404, "Not on the buy list")
+    return {"ok": True}
+
+
+@app.get("/api/radio/now-playing/art/{performance_id}")
+def api_radio_now_playing_art(performance_id: str):
+    try:
+        ctype, body = radio_now_playing_art(performance_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e)) from e
+    except RadioError as e:
+        raise HTTPException(502, str(e)) from e
+    return Response(
+        content=body,
+        media_type=ctype,
+        headers={"Cache-Control": "private, max-age=3600"},
+    )
 
 
 @app.post("/api/youtube/play")

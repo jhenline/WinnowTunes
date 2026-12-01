@@ -12,6 +12,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone
 
+from csv_match import normalize_name
 from music_lib import (
     MUSIC_DIR,
     ROOT,
@@ -95,6 +96,17 @@ CREATE TABLE IF NOT EXISTS plays (
 );
 
 CREATE INDEX IF NOT EXISTS idx_plays_track ON plays(track_id);
+
+CREATE TABLE IF NOT EXISTS to_buy (
+    id INTEGER PRIMARY KEY,
+    artist TEXT NOT NULL,
+    title TEXT NOT NULL,
+    artist_key TEXT NOT NULL,
+    title_key TEXT NOT NULL,
+    station TEXT NOT NULL DEFAULT '',
+    added_at TEXT NOT NULL,
+    UNIQUE (artist_key, title_key)
+);
 """
 
 
@@ -690,6 +702,80 @@ def record_play(track_id: str) -> bool:
             )
             con.commit()
             return True
+        finally:
+            con.close()
+
+
+def _buy_item(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "artist": row["artist"] or "",
+        "title": row["title"] or "",
+        "station": row["station"] or "",
+        "added_at": row["added_at"] or "",
+    }
+
+
+def list_to_buy() -> list[dict]:
+    """Songs heard on the radio and missing from the library, newest first."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            rows = con.execute("SELECT * FROM to_buy ORDER BY id DESC").fetchall()
+            return [_buy_item(row) for row in rows]
+        finally:
+            con.close()
+
+
+def add_to_buy(artist: str, title: str, station: str = "") -> tuple[dict, bool]:
+    """Insert a miss. Returns the row and whether this call created it."""
+    artist = " ".join((artist or "").split())
+    title = " ".join((title or "").split())
+    station = " ".join((station or "").split())[:120]
+    artist_key = normalize_name(artist)
+    title_key = normalize_name(title)
+    if not artist_key or not title_key:
+        raise ValueError("Artist and title are required")
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            existing = con.execute(
+                "SELECT * FROM to_buy WHERE artist_key = ? AND title_key = ?",
+                (artist_key, title_key),
+            ).fetchone()
+            if existing:
+                return _buy_item(existing), False
+            try:
+                cur = con.execute(
+                    """
+                    INSERT INTO to_buy (artist, title, artist_key, title_key, station, added_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (artist[:200], title[:200], artist_key, title_key, station, _played_at()),
+                )
+            except sqlite3.IntegrityError:
+                existing = con.execute(
+                    "SELECT * FROM to_buy WHERE artist_key = ? AND title_key = ?",
+                    (artist_key, title_key),
+                ).fetchone()
+                return _buy_item(existing), False
+            con.commit()
+            row = con.execute("SELECT * FROM to_buy WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return _buy_item(row), True
+        finally:
+            con.close()
+
+
+def remove_to_buy(item_id: int) -> bool:
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            cur = con.execute("DELETE FROM to_buy WHERE id = ?", (int(item_id),))
+            con.commit()
+            return cur.rowcount > 0
         finally:
             con.close()
 

@@ -220,6 +220,53 @@ class MusicBrainzClient:
             )
         return candidates
 
+    def complete_cart_title(self, artist: str, title: str) -> str | None:
+        """Full recording title when a station cart name is a prefix of exactly one song.
+
+        Returns None when the cart title is already complete, the lookup fails,
+        or more than one song matches.
+        """
+        from csv_match import _artist_compatible, normalize_name
+
+        cart = normalize_name(title)
+        words = cart.split()
+        if len(words) < 3:
+            return None
+
+        def lucene(value: str) -> str:
+            return re.sub(r'([+\-!(){}\[\]^"~*?:\\/])', r"\\\1", value)
+
+        recording = " AND ".join(f"recording:{lucene(word)}" for word in words)
+        found: dict[str, tuple[int, str]] = {}
+        for artist_q in artist_query_variants(artist):
+            query = f'artist:"{lucene(artist_q)}" AND {recording}'
+            params = urllib.parse.urlencode({"query": query, "fmt": "json", "limit": "25"})
+            data = self._get_json(f"https://musicbrainz.org/ws/2/recording/?{params}")
+            if not data:
+                continue
+            for rec in data.get("recordings") or []:
+                if int(rec.get("score") or 0) < 90:
+                    continue
+                credit = " ".join(
+                    (part.get("name") or part.get("artist", {}).get("name") or "")
+                    for part in (rec.get("artist-credit") or [])
+                ).strip()
+                if not _artist_compatible(normalize_name(artist), normalize_name(credit)):
+                    continue
+                raw = strip_title_noise(rec.get("title") or "")
+                full = normalize_name(raw)
+                if not full.startswith(cart + " "):
+                    continue
+                score = int(rec.get("score") or 0)
+                current = found.get(full)
+                if current is None or score > current[0] or (score == current[0] and len(raw) < len(current[1])):
+                    found[full] = (score, raw)
+            if found:
+                break
+        if len(found) != 1:
+            return None
+        return next(iter(found.values()))[1]
+
     def search_recordings(self, artist: str, title: str) -> tuple[list[dict], bool]:
         """
         Return (candidates, ok).
