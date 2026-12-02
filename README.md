@@ -53,6 +53,8 @@ Choose **Output** before you play.
 - Switch **Output** back to **Browser** while local music is playing on house speakers to continue here at the same position (speakers stop).
 - **UP2STREAM** plays on the checked Linkplay / Arylic speakers. Add each speaker by name and IP; the list is stored in `player_config.json`. Each speaker has its own volume and mute.
 - With two or more speakers checked, they play in sync. The host is the speaker at `DEFAULT_SYNC_HOST` in `webapp.py` when that speaker is checked; otherwise it is the saved group host.
+- House queue **auto-advance** (next track on speakers without clicking Play in the browser) resets the client’s fetch timer; a brief “waiting for speaker” hint is normal. A red **cannot fetch** banner only appears after a **debounced** failure (not at every track change). If speakers are playing, the status line clears when playback recovers.
+- Server diagnostics: append-only `logs/house-playback.jsonl` (play, `media_fetch`, `queue_advance`, UP2STREAM 502) plus `[house]` lines in `journalctl -u winnowtunes`. Export journal play/media/restarts with `deploy/export-playback-journal.py`.
 
 Then open **Radio**, **Local music**, or **YouTube**.
 

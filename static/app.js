@@ -141,6 +141,8 @@
   let remotePollTimer = null;
   let ignoreRemoteStopUntil = 0;
   let remotePlayStartedAt = 0;
+  let remoteStuckPollCount = 0;
+  let lastRemoteStatusError = "";
   let remoteDurationSecs = 0;
   const PLAY_LOG_THRESHOLD = 0.25;
   let playLogged = false;
@@ -1734,7 +1736,7 @@
       }),
     });
     ignoreRemoteStopUntil = Date.now() + 4000;
-    remotePlayStartedAt = Date.now();
+    markHouseTrackLoadStart();
     up2Hint.classList.remove("is-error");
     up2Hint.textContent = "Waiting for speaker to fetch the track…";
     showNowPlaying(song);
@@ -1852,6 +1854,21 @@
     );
   }
 
+  function markHouseTrackLoadStart() {
+    remotePlayStartedAt = Date.now();
+    remoteStuckPollCount = 0;
+  }
+
+  function clearRemotePlaybackStatusIfRecovered(status, fetched) {
+    const statusNorm = String(status || "stop").toLowerCase();
+    const healthy = fetched || statusNorm === "play" || statusNorm === "load";
+    if (!healthy || !lastRemoteStatusError) return;
+    if (statusEl.textContent === lastRemoteStatusError) {
+      setStatus("");
+    }
+    lastRemoteStatusError = "";
+  }
+
   async function pollRemotePlayback() {
     if (!outputIsRemote() || (!playingId && !currentYoutube)) return;
     try {
@@ -1876,6 +1893,8 @@
       applyRemoteSnapshot(snapshot, song);
       if (data.devices) applyDeviceUpdates(data.devices);
       if (playingId && data.song_id && data.song_id !== playingId) {
+        markHouseTrackLoadStart();
+        ignoreRemoteStopUntil = Date.now() + 4000;
         const prevSong = resolvePlayingSong();
         if (prevSong) recordPlayOnEndedFallback(prevSong);
         const hopItem = queue.find((item) => item.id === data.song_id);
@@ -1895,30 +1914,51 @@
         }
       }
       const status = data.status || "stop";
+      const statusNorm = String(status).toLowerCase();
       const fetched = Boolean(data.media_fetched);
       if (fetched && handoffSeekPending) {
         const leavePaused = await completeBrowserHandoffSeek();
         if (leavePaused) return;
       }
+      clearRemotePlaybackStatusIfRecovered(status, fetched);
       const fetchWait = currentYoutube && currentYoutube.speakerStream ? 20000 : REMOTE_FETCH_WAIT_MS;
-      const waited = Date.now() - remotePlayStartedAt >= fetchWait;
-      const stuckLoad =
-        !fetched && waited && (status === "load" || status === "none" || status === "stop");
+      const waited =
+        remotePlayStartedAt > 0 && Date.now() - remotePlayStartedAt >= fetchWait;
+      const stuckCandidate =
+        !fetched &&
+        statusNorm !== "play" &&
+        statusNorm !== "pause" &&
+        waited &&
+        (statusNorm === "load" || statusNorm === "none" || statusNorm === "stop");
+      if (stuckCandidate) {
+        remoteStuckPollCount += 1;
+      } else {
+        remoteStuckPollCount = 0;
+      }
+      const stuckLoad = stuckCandidate && remoteStuckPollCount >= 2;
 
       if (stuckLoad) {
+        const msg = stuckFetchMessage();
         up2Hint.classList.add("is-error");
-        up2Hint.textContent = stuckFetchMessage();
-        setStatus(stuckFetchMessage(), true);
-        isPaused = true;
+        up2Hint.textContent = msg;
+        lastRemoteStatusError = msg;
+        setStatus(msg, true);
         syncPauseButton();
         updateRowPlayButtons();
         return;
       }
 
+      if (stuckCandidate && remoteStuckPollCount === 1) {
+        up2Hint.classList.remove("is-error");
+        up2Hint.textContent = "Waiting for speaker to fetch the track…";
+      }
+
       up2Hint.classList.remove("is-error");
       const names = selectedDeviceNames().join(", ") || "House Location(s)";
       const hostName = (data && data.group_host_name) || names;
-      if (data && data.grouped && data.group_ready === false && (data.group_missing || []).length) {
+      if (stuckCandidate && remoteStuckPollCount === 1) {
+        /* hint set above; keep waiting message through track transition */
+      } else if (data && data.grouped && data.group_ready === false && (data.group_missing || []).length) {
         up2Hint.classList.add("is-error");
         up2Hint.textContent = `${data.group_missing.join(", ")} did not join ${hostName}. Allow those speakers to reach each other.`;
       } else {
@@ -1973,7 +2013,7 @@
             });
           }
           ignoreRemoteStopUntil = Date.now() + 4000;
-          remotePlayStartedAt = Date.now();
+          markHouseTrackLoadStart();
           return;
         }
         if (data.song_id) {

@@ -39,6 +39,9 @@ player_config.json
 player_config.json.tmp
 library_queue.json
 library_queue.json.tmp
+
+# House playback diagnostics (JSONL)
+logs/
 radio_favorites.json
 radio_favorites.json.tmp
 

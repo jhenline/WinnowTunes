@@ -36,6 +36,19 @@ rsync -avP ~/coding/music/{songs_meta.json,library_index.json,ingested_paths.jso
 
 Then on the server: `sudo chown -R winnow:winnow /opt/winnowtunes`.
 
+## Playback diagnostics
+
+House speaker events are appended to `logs/house-playback.jsonl` and mirrored as `[house]` JSON on stderr (`journalctl -u winnowtunes`).
+
+Export play commands, speaker media fetches, and service restarts for a time range:
+
+```bash
+chmod +x /opt/winnowtunes/deploy/export-playback-journal.py
+/opt/winnowtunes/deploy/export-playback-journal.py \
+  --since "2026-12-02 21:00:00" --until "2026-12-03 00:00:00" \
+  --year 2026 > /tmp/coda-playback.csv
+```
+
 ## 3. systemd
 
 Adjust paths/`User` in the unit if you install elsewhere, then:

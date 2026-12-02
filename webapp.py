@@ -12,6 +12,7 @@ import asyncio
 import json
 import mimetypes
 import os
+from datetime import datetime, timezone
 import secrets
 import sys
 import threading
@@ -132,6 +133,9 @@ TEMPLATES_DIR = os.path.join(ROOT, "templates")
 ASSETS_DIR = os.path.join(ROOT, "assets")
 PLAYER_CONFIG_FILE = os.path.join(ROOT, "player_config.json")
 LIBRARY_QUEUE_FILE = os.path.join(ROOT, "library_queue.json")
+HOUSE_LOG_DIR = os.path.join(ROOT, "logs")
+HOUSE_LOG_FILE = os.path.join(HOUSE_LOG_DIR, "house-playback.jsonl")
+_house_log_lock = threading.Lock()
 _library_queue_lock = threading.Lock()
 _player_state: dict[str, Any] = {
     "song_id": None,
@@ -794,6 +798,23 @@ def _request_ip(request: Request) -> str | None:
     return None
 
 
+def _log_house_event(event: str, **fields: Any) -> None:
+    payload = {
+        "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "event": event,
+        **{k: v for k, v in fields.items() if v is not None},
+    }
+    line = json.dumps(payload, ensure_ascii=False)
+    try:
+        with _house_log_lock:
+            os.makedirs(HOUSE_LOG_DIR, exist_ok=True)
+            with open(HOUSE_LOG_FILE, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+    except OSError as exc:
+        print(f"  [house] log write failed: {exc}", file=sys.stderr)
+    print(f"  [house] {line}", file=sys.stderr)
+
+
 def _fetched_ids() -> set[str]:
     ids = _player_state.get("fetched_ids")
     if not isinstance(ids, set):
@@ -802,7 +823,7 @@ def _fetched_ids() -> set[str]:
     return ids
 
 
-def _note_media_fetch(request: Request) -> None:
+def _note_media_fetch(request: Request, song_id: str | None = None) -> None:
     client = _request_ip(request)
     if not client:
         return
@@ -810,6 +831,13 @@ def _note_media_fetch(request: Request) -> None:
     for device in _player_config()["devices"]:
         if _host_ip(device["host"]) == client:
             fetched.add(device["id"])
+            _log_house_event(
+                "media_fetch",
+                client_ip=client,
+                device_id=device["id"],
+                device_name=device.get("name"),
+                song_id=song_id or None,
+            )
 
 
 def _player_flags() -> dict[str, Any]:
@@ -1045,6 +1073,12 @@ def _house_queue_tick() -> None:
         _player_state["media_base_url"] = media_base
         _player_state["ignore_stop_until"] = time.monotonic() + HOUSE_STOP_GRACE_SECS
     _persist_library_queue_index_for_song(next_id)
+    _log_house_event(
+        "queue_advance",
+        from_song_id=song_id,
+        song_id=next_id,
+        queue_len=len(rest),
+    )
 
 
 def _house_queue_loop() -> None:
@@ -1597,14 +1631,15 @@ def api_patch_song(song_id: str, body: SongPatch):
 @app.get("/api/media/{song_id}")
 @app.get("/api/media/{song_id}.{ext}")
 def api_media(request: Request, song_id: str, ext: str | None = None):
-    path = resolve_path_by_id(song_id)
+    base_id = song_id.split(".", 1)[0] if "." in song_id else song_id
+    path = resolve_path_by_id(base_id)
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Song not found")
     mime, _ = mimetypes.guess_type(path)
     if not mime:
         ext = os.path.splitext(path)[1].lower()
         mime = "audio/flac" if ext == ".flac" else "audio/mpeg"
-    _note_media_fetch(request)
+    _note_media_fetch(request, song_id=base_id)
     return FileResponse(path, media_type=mime, filename=os.path.basename(path))
 
 
@@ -1743,9 +1778,25 @@ def api_player_play(body: PlayerPlayBody):
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Song not found")
     media_url = _abs_media_url(body.media_base_url, body.song_id)
-    result = _play_url_on_selected(media_url)
+    try:
+        result = _play_url_on_selected(media_url)
+    except HTTPException as exc:
+        if exc.status_code == 502:
+            _log_house_event(
+                "up2stream_error",
+                op="play",
+                song_id=body.song_id,
+                detail=str(exc.detail),
+            )
+        raise
     remaining, items = _remember_house_play(
         body.song_id, media_url, body.media_base_url, body.queue
+    )
+    _log_house_event(
+        "play",
+        song_id=body.song_id,
+        media_base_url=body.media_base_url,
+        queue_len=len(remaining),
     )
     result["song_id"] = body.song_id
     result["queue"] = remaining
@@ -2749,6 +2800,7 @@ def api_apply_high_confidence(body: BatchApplyBody):
 
 
 _kick_house_queue()
+_log_house_event("service_start", pid=os.getpid())
 
 
 def main():
