@@ -37,7 +37,6 @@
           <section class="options-section">
             <span class="options-section-label">Utilities</span>
             <button type="button" class="btn ghost" id="btn-directions">Directions</button>
-            <button type="button" class="btn ghost" id="btn-reset-output" title="Forget this device's Send to choice. The next Play will ask where to play.">Ask where to play next time</button>
             <button type="button" class="btn ghost" id="btn-library-stats">Library stats</button>
             <button type="button" class="btn ghost" id="btn-database">Database</button>
             <button type="button" class="btn ghost" id="btn-rescan" title="Add files in music/ that are not in the library yet. Does not change tags.">Rescan / Ingest</button>
@@ -47,6 +46,10 @@
             <label class="options-check">
               <input type="checkbox" id="skip-disliked" />
               Skip disliked tracks
+            </label>
+            <label class="options-check" title="Each Play asks whether to use this device or house speakers.">
+              <input type="checkbox" id="ask-where-to-play" />
+              Ask where to play
             </label>
           </section>
         </div>
@@ -508,6 +511,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=78"></script>
+  <script src="/static/app.js?v=79"></script>
 </body>
 </html>

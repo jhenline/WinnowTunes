@@ -37,6 +37,7 @@
   const nowBoxOwnAdd = $("now-box-own-add");
   const nowBoxRating = $("now-box-rating");
   const skipDislikedEl = $("skip-disliked");
+  const askWhereToPlayEl = $("ask-where-to-play");
   let radioNowQuery = null;
   const aboutCache = new Map();
   const aboutPending = new Map();
@@ -195,6 +196,7 @@
   };
   const COLUMNS_STORAGE_KEY = "coda.columns";
   const SKIP_DISLIKED_KEY = "coda.skipDisliked";
+  const ASK_WHERE_KEY = "coda.askWhereToPlay";
   const SEARCH_MODE_KEY = "coda.searchMode";
   function parseSearchMode(value) {
     if (value === "songs" || value === "albums") return value;
@@ -852,6 +854,10 @@
     return localStorage.getItem(SKIP_DISLIKED_KEY) === "1";
   }
 
+  function askWhereToPlayEnabled() {
+    return localStorage.getItem(ASK_WHERE_KEY) === "1";
+  }
+
   function filterForPlayback(list) {
     if (!skipDislikedEnabled()) return list;
     return list.filter((s) => !isDisliked(s));
@@ -1316,10 +1322,11 @@
       playWhereResolver = resolve;
       const browserRadio = playWhereForm.querySelector('input[name="play-where"][value="browser"]');
       const houseRadio = playWhereForm.querySelector('input[name="play-where"][value="up2stream"]');
-      if (browserRadio) browserRadio.checked = true;
+      const preferHouse = outputSelect && outputSelect.value === "up2stream" && !houseDisabled;
+      if (browserRadio) browserRadio.checked = !preferHouse;
       if (houseRadio) {
         houseRadio.disabled = Boolean(houseDisabled);
-        houseRadio.checked = false;
+        houseRadio.checked = Boolean(preferHouse);
       }
       if (playWhereHouseChoice) {
         playWhereHouseChoice.classList.toggle("is-disabled", Boolean(houseDisabled));
@@ -1338,7 +1345,7 @@
   }
 
   async function ensureOutputChosen(opts = {}) {
-    if (outputIsChosen()) return true;
+    if (!askWhereToPlayEnabled() && outputIsChosen()) return true;
     try {
       await loadPlayerConfig();
     } catch {
@@ -2369,10 +2376,23 @@
     if (skipDislikedEl) skipDislikedEl.checked = on;
   }
 
+  function applyAskWhereToPlay(on) {
+    localStorage.setItem(ASK_WHERE_KEY, on ? "1" : "0");
+    if (askWhereToPlayEl) askWhereToPlayEl.checked = on;
+  }
+
   if (skipDislikedEl) {
     applySkipDisliked(skipDislikedEnabled());
     skipDislikedEl.addEventListener("change", () => {
       applySkipDisliked(skipDislikedEl.checked);
+      closeOptionsMenu();
+    });
+  }
+
+  if (askWhereToPlayEl) {
+    applyAskWhereToPlay(askWhereToPlayEnabled());
+    askWhereToPlayEl.addEventListener("change", () => {
+      applyAskWhereToPlay(askWhereToPlayEl.checked);
       closeOptionsMenu();
     });
   }
@@ -4109,12 +4129,6 @@
   $("btn-directions").addEventListener("click", () => {
     closeOptionsMenu();
     $("directions-dialog").showModal();
-  });
-
-  $("btn-reset-output").addEventListener("click", () => {
-    localStorage.removeItem(OUTPUT_STORAGE_KEY);
-    closeOptionsMenu();
-    setStatus("You'll be asked where to play next time");
   });
 
   const SEEN_DIRECTIONS_KEY = "coda.seenDirections";
