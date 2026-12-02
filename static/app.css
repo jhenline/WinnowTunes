@@ -1052,6 +1052,41 @@ body::before {
   color: var(--muted);
 }
 
+.radio-section-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+.radio-section-head .radio-label {
+  margin-bottom: 0;
+}
+
+.radio-expand {
+  margin: 0;
+  padding: 0 0.35rem;
+  min-width: 1.5rem;
+  height: 1.5rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.radio-expand:hover {
+  color: var(--ink);
+  background: var(--surface-2);
+}
+
+.radio-to-buy.is-collapsed #to-buy {
+  display: none;
+}
+
 .radio-list {
   display: grid;
   gap: 0.35rem;

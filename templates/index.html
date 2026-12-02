@@ -187,8 +187,11 @@
           <span class="radio-label">Favorites</span>
           <div class="radio-list" id="radio-favorites"></div>
         </div>
-        <div class="radio-favorites">
-          <span class="radio-label">To buy</span>
+        <div class="radio-favorites radio-to-buy is-collapsed" id="to-buy-section">
+          <div class="radio-section-head">
+            <span class="radio-label">To buy</span>
+            <button type="button" class="radio-expand" id="btn-to-buy-toggle" aria-expanded="false" aria-controls="to-buy" title="Show to buy list" aria-label="Show to buy list">+</button>
+          </div>
           <div class="radio-list" id="to-buy"></div>
         </div>
       </div>
@@ -516,6 +519,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=80"></script>
+  <script src="/static/app.js?v=81"></script>
 </body>
 </html>

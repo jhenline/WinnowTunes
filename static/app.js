@@ -4362,7 +4362,22 @@
   }
 
   const toBuyList = $("to-buy");
+  const toBuySection = $("to-buy-section");
+  const toBuyToggle = $("btn-to-buy-toggle");
   let toBuy = [];
+  let toBuyExpanded = false;
+
+  function applyToBuyCollapsed() {
+    if (!toBuySection || !toBuyToggle) return;
+    toBuySection.classList.toggle("is-collapsed", !toBuyExpanded);
+    toBuyToggle.setAttribute("aria-expanded", toBuyExpanded ? "true" : "false");
+    toBuyToggle.textContent = toBuyExpanded ? "−" : "+";
+    toBuyToggle.title = toBuyExpanded ? "Hide to buy list" : "Show to buy list";
+    toBuyToggle.setAttribute(
+      "aria-label",
+      toBuyExpanded ? "Hide to buy list" : "Show to buy list"
+    );
+  }
 
   function renderToBuy() {
     if (!toBuyList) return;
@@ -4444,6 +4459,14 @@
   const nowBoxOwnDismiss = $("now-box-own-dismiss");
   if (nowBoxOwnDismiss) {
     nowBoxOwnDismiss.addEventListener("click", () => clearOwnPrompt());
+  }
+
+  if (toBuyToggle) {
+    toBuyToggle.addEventListener("click", () => {
+      toBuyExpanded = !toBuyExpanded;
+      applyToBuyCollapsed();
+    });
+    applyToBuyCollapsed();
   }
 
   if (toBuyList) {
