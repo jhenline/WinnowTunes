@@ -412,6 +412,10 @@
     <form method="dialog">
       <h2>Database</h2>
       <div id="db-tables" class="db-tables" aria-label="Tables"></div>
+      <label class="field db-search">
+        <span>Search table</span>
+        <input type="search" id="db-search" placeholder="All columns…" autocomplete="off" />
+      </label>
       <p class="dialog-song" id="db-page"></p>
       <div id="db-grid" class="db-grid" aria-live="polite"></div>
       <div class="dialog-actions">
@@ -512,6 +516,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=79"></script>
+  <script src="/static/app.js?v=80"></script>
 </body>
 </html>

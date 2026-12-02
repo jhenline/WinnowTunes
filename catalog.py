@@ -778,10 +778,13 @@ def list_catalog_tables() -> list[dict]:
             con.close()
 
 
-def catalog_table_page(name: str, offset: int = 0, limit: int = 50) -> dict | None:
+def catalog_table_page(
+    name: str, offset: int = 0, limit: int = 50, q: str | None = None
+) -> dict | None:
     """One page of rows from a catalog table. None when the name is not a user table."""
     offset = max(0, int(offset))
     limit = max(1, min(int(limit), 200))
+    query = (q or "").strip()
     with _lock:
         con = connect()
         try:
@@ -792,12 +795,25 @@ def catalog_table_page(name: str, offset: int = 0, limit: int = 50) -> dict | No
             columns = [
                 row["name"] for row in con.execute(f"PRAGMA table_info({quoted})")
             ]
-            total = int(con.execute(f"SELECT COUNT(*) AS n FROM {quoted}").fetchone()["n"])
+            where = ""
+            filter_params: list = []
+            if query and columns:
+                like = f"%{query}%"
+                predicates = " OR ".join(
+                    f"CAST({_quote_ident(col)} AS TEXT) LIKE ?" for col in columns
+                )
+                where = f" WHERE ({predicates})"
+                filter_params = [like] * len(columns)
+            total = int(
+                con.execute(
+                    f"SELECT COUNT(*) AS n FROM {quoted}{where}", filter_params
+                ).fetchone()["n"]
+            )
             rows = con.execute(
-                f"SELECT * FROM {quoted} ORDER BY rowid LIMIT ? OFFSET ?",
-                (limit, offset),
+                f"SELECT * FROM {quoted}{where} ORDER BY rowid LIMIT ? OFFSET ?",
+                (*filter_params, limit, offset),
             ).fetchall()
-            return {
+            result = {
                 "name": name,
                 "columns": columns,
                 "total": total,
@@ -808,6 +824,9 @@ def catalog_table_page(name: str, offset: int = 0, limit: int = 50) -> dict | No
                     for row in rows
                 ],
             }
+            if query:
+                result["q"] = query
+            return result
         finally:
             con.close()
 

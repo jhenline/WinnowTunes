@@ -2036,7 +2036,9 @@
   let dbTables = [];
   let dbName = "";
   let dbOffset = 0;
+  let dbQuery = "";
   let dbRequest = 0;
+  let dbSearchTimer = null;
 
   function renderDbTables() {
     const el = $("db-tables");
@@ -2065,7 +2067,13 @@
     const rows = page.rows || [];
     const start = total ? offset + 1 : 0;
     const end = offset + rows.length;
-    $("db-page").textContent = total ? `${start}–${end} of ${total}` : "No rows";
+    const filtered = Boolean(page.q);
+    const suffix = filtered ? (total === 1 ? " match" : " matches") : "";
+    $("db-page").textContent = total
+      ? `${start}–${end} of ${total}${suffix}`
+      : filtered
+        ? "No matches"
+        : "No rows";
     $("db-prev").disabled = offset <= 0;
     $("db-next").disabled = offset + rows.length >= total;
     const grid = $("db-grid");
@@ -2085,9 +2093,11 @@
           .join("")
       : `<tr><td class="db-empty" colspan="${columns.length}">No rows.</td></tr>`;
     grid.innerHTML = `<table class="db-rows"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
-    const listed = dbTables.find((table) => table.name === page.name);
-    if (listed) listed.rows = total;
-    renderDbTables();
+    if (!page.q) {
+      const listed = dbTables.find((table) => table.name === page.name);
+      if (listed) listed.rows = total;
+      renderDbTables();
+    }
   }
 
   async function loadDbPage() {
@@ -2106,8 +2116,11 @@
     $("db-next").disabled = true;
     grid.innerHTML = `<p class="dialog-song">Loading…</p>`;
     try {
+      const q = dbQuery.trim();
+      const qs =
+        `offset=${offset}&limit=${DB_PAGE}` + (q ? `&q=${encodeURIComponent(q)}` : "");
       const page = await api(
-        `/api/catalog/tables/${encodeURIComponent(name)}?offset=${offset}&limit=${DB_PAGE}`
+        `/api/catalog/tables/${encodeURIComponent(name)}?${qs}`
       );
       if (request !== dbRequest) return;
       renderDbPage(page);
@@ -2119,11 +2132,18 @@
     }
   }
 
+  function resetDbSearch() {
+    dbQuery = "";
+    const search = $("db-search");
+    if (search) search.value = "";
+  }
+
   async function openDatabase() {
     closeOptionsMenu();
     $("db-dialog").showModal();
     $("db-grid").innerHTML = `<p class="dialog-song">Loading…</p>`;
     $("db-page").textContent = "";
+    resetDbSearch();
     try {
       const data = await api("/api/catalog/tables");
       dbTables = data.tables || [];
@@ -4157,8 +4177,18 @@
     if (!button || button.dataset.table === dbName) return;
     dbName = button.dataset.table;
     dbOffset = 0;
+    resetDbSearch();
     renderDbTables();
     loadDbPage();
+  });
+
+  $("db-search").addEventListener("input", () => {
+    clearTimeout(dbSearchTimer);
+    dbSearchTimer = setTimeout(() => {
+      dbQuery = $("db-search").value;
+      dbOffset = 0;
+      loadDbPage();
+    }, 200);
   });
 
   $("db-prev").addEventListener("click", () => {

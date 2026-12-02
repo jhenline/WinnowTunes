@@ -1020,8 +1020,9 @@ def api_catalog_table(
     name: str,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=50, ge=1, le=200),
+    q: str = Query(default=""),
 ):
-    page = catalog_table_page(name, offset=offset, limit=limit)
+    page = catalog_table_page(name, offset=offset, limit=limit, q=q)
     if page is None:
         raise HTTPException(status_code=404, detail="Table not found")
     return page

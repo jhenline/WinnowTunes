@@ -1816,6 +1816,10 @@ dialog {
   gap: 0.35rem;
 }
 
+.db-search {
+  margin: 0.5rem 0 0.25rem;
+}
+
 .db-table.is-active {
   background: var(--teal);
   border-color: var(--teal-deep);
