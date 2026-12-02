@@ -767,24 +767,8 @@ body::before {
   transform: rotate(-135deg) translateY(-0.12rem);
 }
 
-.step-kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
+.output-kicker {
   flex-shrink: 0;
-}
-
-.step-num {
-  display: grid;
-  place-items: center;
-  width: 1.2rem;
-  height: 1.2rem;
-  border: 1px solid var(--line);
-  background: var(--surface);
-  color: var(--ink);
-  font-size: 0.68rem;
-  font-weight: 600;
-  letter-spacing: 0;
 }
 
 .output-dest {
@@ -810,18 +794,10 @@ body::before {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 0.55rem 0.75rem;
   padding: 0.55rem 0.75rem;
   border-bottom: 1px solid var(--line);
-}
-
-.source-head .step-kicker {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
 }
 
 .source-tabs {
@@ -1845,6 +1821,7 @@ dialog {
 }
 
 .directions-dialog,
+.play-where-dialog,
 .about-dialog {
   width: min(36rem, calc(100% - 2rem));
 }
@@ -1887,6 +1864,69 @@ dialog {
 
 .directions-body ul {
   padding-left: 1.2rem;
+}
+
+.play-where-choices {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.play-where-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  min-height: var(--tap-min);
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.play-where-choice:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
+.play-where-choice:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.play-where-choice:has(input:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.play-where-choice input {
+  margin-top: 0.2rem;
+  flex: 0 0 auto;
+}
+
+.play-where-choice-copy {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.play-where-choice-copy span {
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.play-where-rooms {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.play-where-room {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: var(--tap-min);
+  padding: 0.2rem 0.15rem;
+  cursor: pointer;
+  touch-action: manipulation;
 }
 
 dialog::backdrop {

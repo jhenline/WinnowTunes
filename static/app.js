@@ -984,12 +984,175 @@
     return applyPlaybackSong(songId) || Boolean(serverItems[0] && (showNowPlaying(songFromQueueItem(serverItems[0])), true));
   }
 
+  async function applyOutputQuietly(value) {
+    outputSelect.value = value === "up2stream" ? "up2stream" : "browser";
+    localStorage.setItem(OUTPUT_STORAGE_KEY, outputSelect.value);
+    syncOutputUi();
+    if (outputIsRemote()) await loadPlayerConfig();
+  }
+
   async function selectHouseOutputQuietly() {
     if (outputIsRemote()) return;
-    outputSelect.value = "up2stream";
-    localStorage.setItem(OUTPUT_STORAGE_KEY, "up2stream");
-    syncOutputUi();
-    await loadPlayerConfig();
+    await applyOutputQuietly("up2stream");
+  }
+
+  function outputIsChosen() {
+    const saved = localStorage.getItem(OUTPUT_STORAGE_KEY);
+    return saved === "browser" || saved === "up2stream";
+  }
+
+  const playWhereDialog = $("play-where-dialog");
+  const playWhereForm = $("play-where-form");
+  const playWhereRooms = $("play-where-rooms");
+  const playWhereNote = $("play-where-note");
+  const playWhereError = $("play-where-error");
+  const playWhereHouseChoice = $("play-where-house-choice");
+  const playWhereConfirm = $("play-where-confirm");
+  let playWhereResolver = null;
+
+  function playWhereDest() {
+    const picked = playWhereForm && playWhereForm.querySelector('input[name="play-where"]:checked');
+    return picked ? picked.value : "browser";
+  }
+
+  function showPlayWhereError(message) {
+    if (!playWhereError) return;
+    playWhereError.hidden = !message;
+    playWhereError.textContent = message || "";
+    playWhereError.classList.toggle("is-error", Boolean(message));
+  }
+
+  function renderPlayWhereRooms() {
+    if (!playWhereRooms) return;
+    if (!playerDevices.length) {
+      playWhereRooms.innerHTML = `<p class="device-host">Add a house location from Play to.</p>`;
+      return;
+    }
+    playWhereRooms.innerHTML = playerDevices
+      .map(
+        (d) => `
+          <label class="play-where-room">
+            <input type="checkbox" data-room-id="${d.id}"${d.selected ? " checked" : ""} />
+            <span>${escapeHtml(d.name)}</span>
+          </label>`
+      )
+      .join("");
+  }
+
+  function syncPlayWhereUi() {
+    const house = playWhereDest() === "up2stream";
+    if (playWhereRooms) playWhereRooms.hidden = !house;
+    showPlayWhereError("");
+  }
+
+  function closePlayWhere(result) {
+    const resolve = playWhereResolver;
+    playWhereResolver = null;
+    if (playWhereDialog && playWhereDialog.open) playWhereDialog.close();
+    if (resolve) resolve(result);
+  }
+
+  async function confirmPlayWhere() {
+    const dest = playWhereDest();
+    if (dest === "up2stream") {
+      const houseRadio = playWhereForm && playWhereForm.querySelector('input[name="play-where"][value="up2stream"]');
+      if (houseRadio && houseRadio.disabled) {
+        showPlayWhereError(playWhereNote && playWhereNote.textContent ? playWhereNote.textContent : "This can only play on this device");
+        return false;
+      }
+      if (!playerDevices.length) {
+        showPlayWhereError("Add a house location");
+        return false;
+      }
+      const ids = [...playWhereRooms.querySelectorAll("[data-room-id]:checked")].map((el) => el.dataset.roomId);
+      if (!ids.length) {
+        showPlayWhereError("Select at least one house location");
+        return false;
+      }
+      playerDevices.forEach((d) => {
+        d.selected = ids.includes(d.id);
+      });
+      await persistSelection();
+      renderDevices();
+    }
+    await applyOutputQuietly(dest);
+    return true;
+  }
+
+  function showPlayWhereDialog({ houseDisabled = false, houseReason = "" } = {}) {
+    if (!playWhereDialog || !playWhereForm) return Promise.resolve(false);
+    if (playWhereResolver) {
+      return new Promise((resolve) => {
+        const previous = playWhereResolver;
+        playWhereResolver = (result) => {
+          previous(result);
+          resolve(result);
+        };
+      });
+    }
+    return new Promise((resolve) => {
+      playWhereResolver = resolve;
+      const browserRadio = playWhereForm.querySelector('input[name="play-where"][value="browser"]');
+      const houseRadio = playWhereForm.querySelector('input[name="play-where"][value="up2stream"]');
+      if (browserRadio) browserRadio.checked = true;
+      if (houseRadio) {
+        houseRadio.disabled = Boolean(houseDisabled);
+        houseRadio.checked = false;
+      }
+      if (playWhereHouseChoice) {
+        playWhereHouseChoice.classList.toggle("is-disabled", Boolean(houseDisabled));
+        playWhereHouseChoice.setAttribute("aria-disabled", houseDisabled ? "true" : "false");
+      }
+      if (playWhereNote) {
+        playWhereNote.hidden = !houseDisabled;
+        playWhereNote.textContent = houseDisabled ? houseReason || "This can only play on this device" : "";
+        playWhereNote.classList.remove("is-error");
+      }
+      renderPlayWhereRooms();
+      syncPlayWhereUi();
+      if (playWhereConfirm) playWhereConfirm.disabled = false;
+      playWhereDialog.showModal();
+    });
+  }
+
+  async function ensureOutputChosen(opts = {}) {
+    if (outputIsChosen()) return true;
+    try {
+      await loadPlayerConfig();
+    } catch {
+      /* rooms can still be chosen from whatever is cached */
+    }
+    return showPlayWhereDialog(opts);
+  }
+
+  if (playWhereForm) {
+    playWhereForm.addEventListener("change", (e) => {
+      if (e.target && e.target.name === "play-where") syncPlayWhereUi();
+      else showPlayWhereError("");
+    });
+    playWhereForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (playWhereConfirm) playWhereConfirm.disabled = true;
+      try {
+        if (await confirmPlayWhere()) closePlayWhere(true);
+      } catch (err) {
+        showPlayWhereError(err.message);
+      } finally {
+        if (playWhereConfirm) playWhereConfirm.disabled = false;
+      }
+    });
+  }
+  if ($("play-where-cancel")) {
+    $("play-where-cancel").addEventListener("click", () => closePlayWhere(false));
+  }
+  if (playWhereDialog) {
+    playWhereDialog.addEventListener("close", () => {
+      if (playWhereResolver) closePlayWhere(false);
+    });
+    playWhereDialog.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      closePlayWhere(false);
+    });
   }
 
   function enqueue(song) {
@@ -1052,6 +1215,7 @@
   }
 
   async function beginSong(song) {
+    if (!(await ensureOutputChosen())) return;
     placeInQueue(song);
     saveQueue();
     renderQueue();
@@ -1087,6 +1251,7 @@
       setStatus("No songs to play");
       return;
     }
+    if (!(await ensureOutputChosen())) return;
     const items = source.map(queueItem);
     if (shuffle) {
       for (let i = items.length - 1; i > 0; i -= 1) {
@@ -1104,6 +1269,7 @@
   }
 
   async function playCollection(params, shuffle) {
+    if (!(await ensureOutputChosen())) return;
     setStatus("Loading…");
     const data = await api(`/api/songs?${params.toString()}`);
     const list = data.songs || [];
@@ -2785,9 +2951,10 @@
       return;
     }
     if (!queue[index]) return;
-    queueIndex = index;
-    saveQueue();
     try {
+      if (!(await ensureOutputChosen())) return;
+      queueIndex = index;
+      saveQueue();
       await playSong(songFromQueueItem(queue[index]));
     } catch (err) {
       setStatus(err.message, true);
@@ -3410,6 +3577,12 @@
     $("directions-dialog").showModal();
   });
 
+  $("btn-reset-output").addEventListener("click", () => {
+    localStorage.removeItem(OUTPUT_STORAGE_KEY);
+    closeOptionsMenu();
+    setStatus("You'll be asked where to play next time");
+  });
+
   const SEEN_DIRECTIONS_KEY = "coda.seenDirections";
   const directionsDialog = $("directions-dialog");
   if (directionsDialog) {
@@ -3781,6 +3954,14 @@
 
   async function playStation(station) {
     if (!station) return;
+    if (
+      !(await ensureOutputChosen({
+        houseDisabled: Boolean(station.hls),
+        houseReason: "This station can only play on this device",
+      }))
+    ) {
+      return;
+    }
     if (station.hls && outputIsRemote()) {
       setStatus("This station uses HLS and cannot play on the speakers", true);
       return;
@@ -3901,8 +4082,9 @@
   }
 
   async function playYoutube(url) {
+    if (!(await ensureOutputChosen())) return;
     if (outputIsRemote() && !selectedDeviceNames().length) {
-      showYoutubeStatus("Select at least one UP2STREAM device", true);
+      showYoutubeStatus("Select at least one house location", true);
       return;
     }
     const playBtn = $("youtube-play");
