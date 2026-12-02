@@ -135,6 +135,9 @@
   let ignoreRemoteStopUntil = 0;
   let remotePlayStartedAt = 0;
   let remoteDurationSecs = 0;
+  const PLAY_LOG_THRESHOLD = 0.25;
+  let playLogged = false;
+  let playDurationKnown = false;
   let adoptingHouseQueue = false;
   let volumeDraggingId = null;
   let volumeSaveTimers = {};
@@ -658,6 +661,9 @@
     const pos = (data && data.position_secs) || 0;
     scrubber.value = String(pos);
     timeElapsed.textContent = formatTime(pos);
+    if (playingId && song && song.id === playingId) {
+      maybeRecordPlay(song, pos, duration);
+    }
   }
 
   function updateScrubberFromPlayer() {
@@ -669,6 +675,8 @@
     }
     scrubber.value = String(player.currentTime || 0);
     timeElapsed.textContent = formatTime(player.currentTime || 0);
+    const song = resolvePlayingSong();
+    if (song) maybeRecordPlay(song, player.currentTime, player.duration);
   }
 
   function stopBrowserAudio() {
@@ -700,6 +708,8 @@
     scrubbing = false;
     remoteDurationSecs = 0;
     remotePlayStartedAt = 0;
+    playLogged = false;
+    playDurationKnown = false;
     setNowPlayingLabel(queue.length ? `${queue.length} queued` : "");
     $("btn-pause").textContent = "Pause";
     resetScrubber();
@@ -721,6 +731,10 @@
       library: true,
     });
     playerBar.hidden = false;
+    if (playingId !== song.id) {
+      playLogged = false;
+      playDurationKnown = false;
+    }
     playingId = song.id;
     isPaused = paused;
     scrubbing = false;
@@ -763,6 +777,21 @@
         duration_secs: item.duration_secs ?? null,
       }
     );
+  }
+
+  function resolvePlayingSong() {
+    if (!playingId) return null;
+    const fromList = songById(playingId);
+    if (fromList) return fromList;
+    const queued = queue.find((item) => item.id === playingId);
+    if (queued) return songFromQueueItem(queued);
+    if (queueIndex >= 0 && queue[queueIndex] && queue[queueIndex].id === playingId) {
+      return songFromQueueItem(queue[queueIndex]);
+    }
+    const duration =
+      remoteDurationSecs ||
+      (Number.isFinite(player.duration) && player.duration > 0 ? player.duration : null);
+    return { id: playingId, duration_secs: duration };
   }
 
   function nowBoxArtSrc() {
@@ -1207,6 +1236,8 @@
 
   async function playSong(song) {
     const epoch = playbackEpoch;
+    playLogged = false;
+    playDurationKnown = false;
     stopRadioNowPlaying();
     currentStation = null;
     currentYoutube = null;
@@ -1222,10 +1253,38 @@
         showNowPlaying(song);
         await player.play();
       }
-      notePlay(song);
     } finally {
       if (epoch === playbackEpoch) suppressQueueAdvance = false;
     }
+  }
+
+  function playDurationSecs(song, ...candidates) {
+    const vals = [song?.duration_secs, remoteDurationSecs, ...candidates];
+    for (const v of vals) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n;
+    }
+    return 0;
+  }
+
+  function maybeRecordPlay(song, positionSecs, durationHint) {
+    if (!song?.id || playLogged) return;
+    const pos = Number(positionSecs);
+    if (!Number.isFinite(pos) || pos < 0) return;
+    const duration = playDurationSecs(song, durationHint);
+    if (duration > 0) {
+      playDurationKnown = true;
+      if (pos >= duration * PLAY_LOG_THRESHOLD) {
+        playLogged = true;
+        notePlay(song);
+      }
+    }
+  }
+
+  function recordPlayOnEndedFallback(song) {
+    if (!song?.id || playLogged || playDurationKnown) return;
+    playLogged = true;
+    notePlay(song);
   }
 
   function notePlay(song) {
@@ -1380,7 +1439,7 @@
         return;
       }
       const song = playingId
-        ? songById(playingId)
+        ? resolvePlayingSong()
         : currentYoutube
           ? { duration_secs: currentYoutube.duration_secs }
           : null;
@@ -1394,6 +1453,8 @@
       applyRemoteSnapshot(snapshot, song);
       if (data.devices) applyDeviceUpdates(data.devices);
       if (playingId && data.song_id && data.song_id !== playingId) {
+        const prevSong = resolvePlayingSong();
+        if (prevSong) recordPlayOnEndedFallback(prevSong);
         if (!applyPlaybackSong(data.song_id) && !adoptingHouseQueue) {
           adoptingHouseQueue = true;
           adoptHouseQueue(
@@ -1458,6 +1519,8 @@
           return;
         }
         if (data.song_id && data.song_id !== playingId) {
+          const prevSong = resolvePlayingSong();
+          if (prevSong) recordPlayOnEndedFallback(prevSong);
           if (!applyPlaybackSong(data.song_id) && !adoptingHouseQueue) {
             adoptingHouseQueue = true;
             adoptHouseQueue(
@@ -1472,7 +1535,15 @@
           remotePlayStartedAt = Date.now();
           return;
         }
-        if (data.song_id) return;
+        if (data.song_id) {
+          const song = resolvePlayingSong();
+          if (song) recordPlayOnEndedFallback(song);
+          return;
+        }
+        if (playingId) {
+          const song = resolvePlayingSong();
+          if (song) recordPlayOnEndedFallback(song);
+        }
         stopRemotePoll();
         await stopPlayback({ notifyDevice: false });
         setStatus("Playback finished");
@@ -1537,6 +1608,22 @@
     return `${n} ${n === 1 ? "play" : "plays"}`;
   }
 
+  let statsRankTab = "tracks";
+
+  function formatPlayedAt(iso) {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return iso;
+    return d.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  }
+
+  function trackRankLabel(row) {
+    const artist = row.artist
+      ? `<span class="play-rank-artist">${escapeHtml(row.artist)}</span>`
+      : "";
+    return `<span class="play-rank-title">${escapeHtml(row.title || "Untitled")}</span>${artist}`;
+  }
+
   function renderRankList(rows, labelFor) {
     if (!rows.length) return `<p class="dialog-song">None yet.</p>`;
     return `<ol class="play-rank-list">${rows
@@ -1545,6 +1632,28 @@
           `<li><span class="play-rank-n">${i + 1}</span><span class="play-rank-label">${labelFor(row)}</span><span class="play-rank-count">${escapeHtml(playCountLabel(row.plays || 0))}</span></li>`
       )
       .join("")}</ol>`;
+  }
+
+  function renderRecentList(rows) {
+    if (!rows.length) return `<p class="dialog-song">None yet.</p>`;
+    return `<ol class="play-rank-list">${rows
+      .map(
+        (row, i) =>
+          `<li><span class="play-rank-n">${i + 1}</span><span class="play-rank-label">${trackRankLabel(row)}</span><span class="play-rank-time">${escapeHtml(formatPlayedAt(row.played_at))}</span></li>`
+      )
+      .join("")}</ol>`;
+  }
+
+  function setStatsRankTab(tab) {
+    statsRankTab = tab;
+    statsEl.querySelectorAll("[data-stats-tab]").forEach((btn) => {
+      const on = btn.dataset.statsTab === tab;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
+    });
+    statsEl.querySelectorAll("[data-stats-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.statsPanel !== tab;
+    });
   }
 
   function renderStats(payload) {
@@ -1562,15 +1671,33 @@
       .join("");
     const tracks = payload.top_tracks || [];
     const artists = payload.top_artists || [];
-    const ranks = !tracks.length && !artists.length
+    const recent = payload.recent_plays || [];
+    const tabs = [
+      { id: "tracks", label: "Tracks" },
+      { id: "artists", label: "Artists" },
+      { id: "recent", label: "Recently" },
+    ];
+    const noPlays = !tracks.length && !artists.length && !recent.length;
+    const tabBtns = tabs
+      .map(
+        ({ id, label }) =>
+          `<button type="button" class="source-tab" role="tab" data-stats-tab="${id}" aria-selected="false" aria-controls="stats-panel-${id}" tabindex="-1">${escapeHtml(label)}</button>`
+      )
+      .join("");
+    const panels = noPlays
       ? `<p class="dialog-song">Plays are counted from now on. Nothing has been played yet.</p>`
-      : `<section class="play-rank"><h3>Most played tracks</h3>${renderRankList(tracks, (row) => {
-          const artist = row.artist
-            ? `<span class="play-rank-artist">${escapeHtml(row.artist)}</span>`
-            : "";
-          return `<span class="play-rank-title">${escapeHtml(row.title || "Untitled")}</span>${artist}`;
-        })}</section><section class="play-rank"><h3>Most played artists</h3>${renderRankList(artists, (row) => escapeHtml(row.name || "Unknown"))}</section>`;
-    statsEl.innerHTML = `<div class="hero-stats">${chips}</div><div class="play-ranks">${ranks}</div>`;
+      : `<div id="stats-panel-tracks" class="play-rank-panel" role="tabpanel" data-stats-panel="tracks" hidden>${renderRankList(tracks, (row) => trackRankLabel(row))}</div><div id="stats-panel-artists" class="play-rank-panel" role="tabpanel" data-stats-panel="artists" hidden>${renderRankList(artists, (row) => escapeHtml(row.name || "Unknown"))}</div><div id="stats-panel-recent" class="play-rank-panel" role="tabpanel" data-stats-panel="recent" hidden>${renderRecentList(recent)}</div>`;
+    const ranks = noPlays
+      ? panels
+      : `<div class="stats-rank-tabs"><div class="source-tabs" role="tablist" aria-label="Play rankings">${tabBtns}</div></div><div class="play-ranks">${panels}</div>`;
+    statsEl.innerHTML = `<div class="hero-stats">${chips}</div>${ranks}`;
+    if (!noPlays) {
+      if (!tabs.some((t) => t.id === statsRankTab)) statsRankTab = "tracks";
+      if (statsRankTab === "tracks" && !tracks.length) {
+        statsRankTab = artists.length ? "artists" : "recent";
+      }
+      setStatsRankTab(statsRankTab);
+    }
   }
 
   async function loadLibraryStats() {
@@ -1581,6 +1708,12 @@
       statsEl.innerHTML = `<p class="dialog-song">${escapeHtml(err.message)}</p>`;
     }
   }
+
+  statsEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-stats-tab]");
+    if (!btn) return;
+    setStatsRankTab(btn.dataset.statsTab);
+  });
 
   const DB_PAGE = 50;
   let dbTables = [];
@@ -1835,20 +1968,34 @@
     if (nowBoxOwnActions) nowBoxOwnActions.hidden = !ask;
   }
 
+  function formatAboutProse(text) {
+    const blocks = String(text || "")
+      .split(/\n\s*\n/)
+      .map((block) => block.trim())
+      .filter(Boolean);
+    return blocks
+      .map((block) => {
+        let html = escapeHtml(block);
+        html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+        html = html.replace(/\n/g, " ");
+        return `<p>${html}</p>`;
+      })
+      .join("");
+  }
+
   function renderAbout(payload) {
     $("about-title").textContent = payload.title || "About this track";
     const meta = [payload.artist_name, payload.album, payload.year].filter((part) => part);
     $("about-meta").textContent = meta.join(" · ");
-    const song = payload.song
-      ? `<section class="about-section"><h3>About the song</h3><p>${escapeHtml(payload.song)}</p></section>`
-      : "";
+    const song = payload.song ? `<div class="about-prose">${formatAboutProse(payload.song)}</div>` : "";
     const artist = payload.artist
       ? `<section class="about-section"><h3>About the artist</h3><p>${escapeHtml(payload.artist)}</p></section>`
       : "";
     const empty = !song && !artist ? `<p class="dialog-song">No background note is available for this track.</p>` : "";
-    const unsure = payload.confidence === "low" && (song || artist)
-      ? `<p class="dialog-song">This may be incomplete.</p>`
-      : "";
+    const unsure =
+      payload.confidence === "low" && (payload.song || payload.artist)
+        ? `<p class="dialog-song">This may be incomplete.</p>`
+        : "";
     $("about-body").innerHTML = `<div class="about-body">${song}${artist}${empty}${unsure}<p class="about-credit">Written by the model. It may be wrong.</p></div>`;
   }
 
@@ -3079,6 +3226,8 @@
       return;
     }
     if (!player.ended) return;
+    const song = resolvePlayingSong();
+    if (song) recordPlayOnEndedFallback(song);
     advanceQueue();
   });
 

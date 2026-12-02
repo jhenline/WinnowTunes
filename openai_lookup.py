@@ -29,12 +29,30 @@ ABOUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "properties": {
-        "song": {"type": "string"},
-        "artist": {"type": "string"},
+        "release_date": {"type": "string"},
+        "story": {"type": "string"},
+        "listen_for": {"type": "string"},
         "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
     },
-    "required": ["song", "artist", "confidence"],
+    "required": ["release_date", "story", "listen_for", "confidence"],
 }
+
+
+def _assemble_about_note(song_title: str, artist_name: str, data: dict[str, Any]) -> str:
+    release = (data.get("release_date") or "").strip() or "Unknown"
+    story = (data.get("story") or "").strip()
+    listen_for = (data.get("listen_for") or "").strip()
+    lines = [
+        f'**"{song_title}" — {artist_name}**',
+        f"**Released:** {release}",
+        "",
+        "**The Story Behind the Song:**",
+    ]
+    if story:
+        lines.extend(["", story])
+    if listen_for:
+        lines.extend(["", f"**Listen For:** {listen_for}"])
+    return "\n".join(lines).strip()
 
 
 def openai_configured() -> bool:
@@ -165,10 +183,11 @@ def about_track(
     year: int | None = None,
 ) -> dict:
     """
-    Return a short background note:
+    Return a Casey Kasem–style radio background note:
       {song, artist, confidence, ok, reason}
 
-    Does not quote lyrics. Does not write anything.
+    ``song`` is the full formatted markdown narrative; ``artist`` is always empty.
+    Does not quote lyrics. Does not invent facts.
     """
     if not openai_configured():
         return {
@@ -193,21 +212,28 @@ def about_track(
     album_hint = album.strip() or "unknown"
     year_hint = str(year) if year is not None else "unknown"
     system = (
-        "You write short background notes for a personal music player. "
-        "Given a song, describe the recording and the performer in plain language.\n"
-        "Rules:\n"
-        "- song: two to four sentences about this recording, the album or single it "
-        "comes from, and why it is known.\n"
-        "- artist: two to four sentences about the performer.\n"
+        "You are channeling the warm, earnest, storytelling style of legendary radio "
+        "host Casey Kasem. Given a song title and an artist, introduce the track with "
+        "its exact release date and share a captivating, quirky, or deeply human "
+        "behind-the-scenes story about the song and the artist.\n"
+        "STRICT RULES:\n"
+        "- release_date: Month Day, Year, or Year only if the exact day is unverified.\n"
+        "- story: warm, enthusiastic, conversational, dramatic—build a little suspense "
+        "before the twist. Avoid dry encyclopedic phrasing or generic filler "
+        '("This iconic hit..."). Write for the ear.\n'
         "- Do not quote lyrics, print a lyric sheet, or reproduce long quotations.\n"
-        "- Do not invent facts. If you are unsure, leave that field as an empty string "
-        "and set confidence to low.\n"
-        "- confidence is high only when both notes are well established.\n"
-        "- Album and year are hints and may be wrong."
+        "- DO NOT invent facts. If verified trivia is scarce, pivot smoothly to a vivid "
+        "story about the song's lyrics, mood, or musical arrangement.\n"
+        "- story + listen_for together must stay under 160 words.\n"
+        "- listen_for: one sentence on a cool sonic detail, hidden instrument, or vocal "
+        "quirk in the mix.\n"
+        "- confidence high only when release date and story are well established; "
+        "medium when some details are approximate; low when mostly inferring mood/arrangement.\n"
+        "- Album and year hints from the user may be wrong."
     )
     user = (
+        f"Song: {title}\n"
         f"Artist: {artist}\n"
-        f"Title: {title}\n"
         f"Album hint: {album_hint}\n"
         f"Year hint: {year_hint}\n"
     )
@@ -216,7 +242,7 @@ def about_track(
         client = OpenAI(api_key=os.environ["OPENAI_API_KEY"].strip())
         resp = client.chat.completions.create(
             model=openai_model(),
-            temperature=0,
+            temperature=0.7,
             response_format={
                 "type": "json_schema",
                 "json_schema": {
@@ -244,11 +270,18 @@ def about_track(
     conf = data.get("confidence") or "low"
     if conf not in ("high", "medium", "low"):
         conf = "low"
-    song = data.get("song") if isinstance(data.get("song"), str) else ""
-    about_artist = data.get("artist") if isinstance(data.get("artist"), str) else ""
+    assembled = _assemble_about_note(title, artist, data)
+    if not (data.get("story") or "").strip() and not (data.get("listen_for") or "").strip():
+        return {
+            "song": "",
+            "artist": "",
+            "confidence": "low",
+            "ok": True,
+            "reason": "ok",
+        }
     return {
-        "song": song.strip(),
-        "artist": about_artist.strip(),
+        "song": assembled,
+        "artist": "",
         "confidence": conf,
         "ok": True,
         "reason": "ok",

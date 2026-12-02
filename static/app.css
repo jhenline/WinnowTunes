@@ -1809,10 +1809,16 @@ dialog {
   color: var(--muted);
 }
 
-.play-ranks {
-  display: grid;
-  gap: 0.9rem;
+.stats-rank-tabs {
   margin-top: 0.9rem;
+}
+
+.play-ranks {
+  margin-top: 0.65rem;
+}
+
+.play-rank-panel {
+  min-width: 0;
 }
 
 .play-rank h3 {
@@ -1844,14 +1850,22 @@ dialog {
 
 .play-rank-n,
 .play-rank-count,
+.play-rank-time,
 .play-rank-artist {
   color: var(--muted);
 }
 
 .play-rank-n,
-.play-rank-count {
+.play-rank-count,
+.play-rank-time {
   font-variant-numeric: tabular-nums;
   font-size: 0.85rem;
+}
+
+.play-rank-time {
+  font-size: 0.8rem;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .play-rank-title,
@@ -1872,6 +1886,21 @@ dialog {
 .about-body {
   display: grid;
   gap: 0.85rem;
+}
+
+.about-prose {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.about-prose p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.about-prose strong {
+  font-weight: 600;
+  color: var(--ink);
 }
 
 .about-section h3 {

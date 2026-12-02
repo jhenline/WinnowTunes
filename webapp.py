@@ -53,6 +53,7 @@ from catalog import (
     save_track_about,
     set_track_verified,
     sync_catalog,
+    recent_plays,
     top_artists,
     top_tracks,
     track_count,
@@ -993,6 +994,7 @@ def api_library_stats():
         "verified": counts["verified"],
         "top_tracks": top_tracks(),
         "top_artists": top_artists(),
+        "recent_plays": recent_plays(),
     }
 
 

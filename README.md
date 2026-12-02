@@ -91,7 +91,7 @@ These live in the options menu.
 
 | Action | What it does |
 |--------|----------------|
-| **Library stats** | Artist, album, and track counts, year-confidence totals, and most-played tracks and artists |
+| **Library stats** | Artist, album, and track counts, year-confidence totals, most-played tracks and artists, and a recent play log (tabbed) |
 | **Fix tags** | Shows the year field, Verify, and Edit on each track, and shows the Confidence and Source columns. Edit and Edit album can look up MusicBrainz |
 | **Fetch art** | Saves a cover for up to 50 albums that do not have one yet, and writes `folder.jpg` beside each of those albums |
 | **Rescan / Ingest** | Adds files in `music/` that are not in the library yet. Does not change tags |

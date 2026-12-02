@@ -30,6 +30,8 @@ from music_lib import (
 )
 
 DB_FILE = os.path.join(ROOT, "catalog.sqlite")
+ABOUT_PROMPT_EPOCH = 2
+_ABOUT_PROMPT_EPOCH_FILE = os.path.join(ROOT, "cache", "about_prompt_epoch")
 _lock = threading.Lock()
 _GENRE_SPLIT = re.compile(r"\s*[;,]\s*")
 
@@ -157,6 +159,28 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     for column in ("about_song", "about_artist", "about_confidence", "about_at"):
         if column not in track_columns:
             con.execute(f"ALTER TABLE tracks ADD COLUMN {column} TEXT")
+    _maybe_invalidate_about_cache(con)
+
+
+def _maybe_invalidate_about_cache(con: sqlite3.Connection) -> None:
+    """Clear stored about-notes once when ABOUT_PROMPT_EPOCH changes."""
+    os.makedirs(os.path.dirname(_ABOUT_PROMPT_EPOCH_FILE), exist_ok=True)
+    current = ""
+    if os.path.isfile(_ABOUT_PROMPT_EPOCH_FILE):
+        with open(_ABOUT_PROMPT_EPOCH_FILE, encoding="utf-8") as f:
+            current = (f.read() or "").strip()
+    epoch = str(ABOUT_PROMPT_EPOCH)
+    if current == epoch:
+        return
+    con.execute(
+        """
+        UPDATE tracks
+        SET about_song = NULL, about_artist = NULL, about_confidence = NULL, about_at = NULL
+        """
+    )
+    con.commit()
+    with open(_ABOUT_PROMPT_EPOCH_FILE, "w", encoding="utf-8") as f:
+        f.write(epoch)
 
 
 def _backfill_verified(con: sqlite3.Connection) -> None:
@@ -681,7 +705,7 @@ def _played_at() -> str:
 
 
 def record_play(track_id: str) -> bool:
-    """Record one start of a track that is still in the catalog.
+    """Record one counted play for a track that is still in the catalog.
 
     Returns False when the id is missing. Plays are not tied with a foreign
     key, so a later rescan can drop the track without failing on this table.
@@ -785,7 +809,7 @@ def _rank_limit(limit: int) -> int:
 
 
 def top_tracks(limit: int = 20) -> list[dict]:
-    """Tracks ordered by how many times playback has started."""
+    """Tracks ordered by play count."""
     with _lock:
         con = connect()
         try:
@@ -811,6 +835,39 @@ def top_tracks(limit: int = 20) -> list[dict]:
                     "title": row["title"],
                     "artist": row["artist"],
                     "plays": int(row["plays"]),
+                }
+                for row in rows
+            ]
+        finally:
+            con.close()
+
+
+def recent_plays(limit: int = 20) -> list[dict]:
+    """Individual play events, newest first."""
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            rows = con.execute(
+                """
+                SELECT t.id,
+                       t.title,
+                       COALESCE(a.name, '') AS artist,
+                       p.played_at
+                FROM plays p
+                JOIN tracks t ON t.id = p.track_id
+                LEFT JOIN artists a ON a.id = t.artist_id
+                ORDER BY p.played_at DESC, p.id DESC
+                LIMIT ?
+                """,
+                (_rank_limit(limit),),
+            ).fetchall()
+            return [
+                {
+                    "id": row["id"],
+                    "title": row["title"],
+                    "artist": row["artist"],
+                    "played_at": row["played_at"] or "",
                 }
                 for row in rows
             ]
