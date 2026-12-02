@@ -108,6 +108,7 @@ from yamaha import YamahaError
 from yamaha import set_input as yamaha_set_input
 from yamaha import set_power as yamaha_set_power
 from yamaha import set_program as yamaha_set_program
+from yamaha import set_volume as yamaha_set_volume
 from yamaha import status as yamaha_status
 from year_lookup import MusicBrainzClient, lookup_year
 from youtube import YouTubeError
@@ -129,7 +130,13 @@ _player_state: dict[str, Any] = {
     "song_id": None,
     "media_url": None,
     "fetched_ids": set(),
+    "queue_ids": [],
+    "queue_items": [],
+    "media_base_url": None,
+    "ignore_stop_until": 0.0,
 }
+_player_lock = threading.Lock()
+HOUSE_STOP_GRACE_SECS = 4.0
 _match_songs_cache: tuple[float, list[dict]] = (0.0, [])
 
 app = FastAPI(title="Coda", docs_url="/api/docs")
@@ -210,6 +217,8 @@ class BatchApplyBody(BaseModel):
 class PlayerDeviceBody(BaseModel):
     name: str
     host: str
+    note: str = Field(default="", max_length=80)
+    yamaha: bool = False
 
 
 class PlayerSelectionBody(BaseModel):
@@ -224,9 +233,26 @@ class PlayerStopBody(BaseModel):
     ungroup: bool = False
 
 
+class PlayerQueueItem(BaseModel):
+    id: str
+    artist: str = ""
+    title: str = ""
+    album: str = ""
+    year: int | None = None
+    album_id: int | None = None
+    cover: str | None = None
+    duration_secs: float | None = None
+
+
 class PlayerPlayBody(BaseModel):
     song_id: str
     media_base_url: str
+    queue: list[str | PlayerQueueItem] | None = None
+
+
+class PlayerQueueBody(BaseModel):
+    song_ids: list[str] = Field(default_factory=list)
+    items: list[PlayerQueueItem] | None = None
 
 
 class PlayerSeekBody(BaseModel):
@@ -259,6 +285,10 @@ class YamahaPowerBody(BaseModel):
 
 class YamahaProgramBody(BaseModel):
     program: str = Field(min_length=1, max_length=32)
+
+
+class YamahaVolumeBody(BaseModel):
+    volume: int = Field(ge=0, le=100)
 
 
 class RadioFavoriteBody(BaseModel):
@@ -347,14 +377,24 @@ def _migrate_player_config(raw: dict) -> dict:
         while did in seen_ids:
             did = secrets.token_hex(4)
         seen_ids.add(did)
-        devices.append({"id": did, "name": name or host, "host": host})
+        note = str(item.get("note") or "").strip()[:80]
+        yamaha = bool(item.get("yamaha"))
+        devices.append(
+            {"id": did, "name": name or host, "host": host, "note": note, "yamaha": yamaha}
+        )
     if not devices:
         fallback = (raw.get("host") or os.environ.get("UP2STREAM_HOST") or "").strip()
         if fallback:
             try:
                 host = normalize_host(fallback)
                 devices.append(
-                    {"id": secrets.token_hex(4), "name": "UP2STREAM", "host": host}
+                    {
+                        "id": secrets.token_hex(4),
+                        "name": "UP2STREAM",
+                        "host": host,
+                        "note": "",
+                        "yamaha": False,
+                    }
                 )
             except ValueError:
                 pass
@@ -366,11 +406,27 @@ def _migrate_player_config(raw: dict) -> dict:
     group_host_id = str(raw.get("group_host_id") or "")
     if group_host_id not in ids:
         group_host_id = selected_ids[0] if selected_ids else ""
+    yamaha_seen = False
+    for device in devices:
+        if device.get("yamaha"):
+            if yamaha_seen:
+                device["yamaha"] = False
+            yamaha_seen = True
+        else:
+            device["yamaha"] = False
     return {
         "devices": devices,
         "selected_ids": selected_ids,
         "group_host_id": group_host_id,
     }
+
+
+def _assign_yamaha(devices: list[dict], device_id: str, on: bool) -> None:
+    for device in devices:
+        if on:
+            device["yamaha"] = device["id"] == device_id
+        elif device["id"] == device_id:
+            device["yamaha"] = False
 
 
 def _player_config() -> dict:
@@ -626,12 +682,241 @@ def _player_flags() -> dict[str, Any]:
         media_fetched = host["id"] in fetched
     else:
         media_fetched = bool(selected_ids and fetched.intersection(selected_ids))
+    with _player_lock:
+        song_id = _player_state.get("song_id")
+        queue_ids = list(_player_state.get("queue_ids") or [])
+        queue_items = [dict(item) for item in (_player_state.get("queue_items") or [])]
     return {
-        "song_id": _player_state.get("song_id"),
+        "song_id": song_id,
+        "queue": queue_ids,
+        "queue_items": queue_items,
         "media_fetched": media_fetched,
         "selected_ids": [d["id"] for d in selected],
         **_group_status(),
     }
+
+
+def _normalize_song_ids(ids: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in ids or []:
+        if raw is None:
+            continue
+        sid = str(raw).strip()
+        if sid:
+            out.append(sid)
+    return out
+
+
+def _blank_queue_item(song_id: str) -> dict[str, Any]:
+    return {
+        "id": song_id,
+        "artist": "",
+        "title": "",
+        "album": "",
+        "year": None,
+        "album_id": None,
+        "cover": None,
+        "duration_secs": None,
+    }
+
+
+def _queue_item_from_any(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, PlayerQueueItem):
+        raw = raw.model_dump()
+    if isinstance(raw, str):
+        sid = raw.strip()
+        return _blank_queue_item(sid) if sid else None
+    if not isinstance(raw, dict):
+        return None
+    sid = str(raw.get("id") or "").strip()
+    if not sid:
+        return None
+    year = raw.get("year")
+    if year is not None and not isinstance(year, int):
+        try:
+            year = int(year)
+        except (TypeError, ValueError):
+            year = None
+    cover = raw.get("cover")
+    if cover is not None:
+        cover = str(cover)
+    duration = raw.get("duration_secs")
+    return {
+        "id": sid,
+        "artist": str(raw.get("artist") or ""),
+        "title": str(raw.get("title") or ""),
+        "album": str(raw.get("album") or ""),
+        "year": year,
+        "album_id": raw.get("album_id"),
+        "cover": cover,
+        "duration_secs": duration if isinstance(duration, (int, float)) else None,
+    }
+
+
+def _parse_queue_entries(raw: list | None) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for entry in raw or []:
+        item = _queue_item_from_any(entry)
+        if item:
+            items.append(item)
+    return items
+
+
+def _hydrate_queue_item(item: dict[str, Any]) -> dict[str, Any]:
+    if item.get("title") or item.get("artist"):
+        return item
+    path = resolve_path_by_id(item["id"])
+    if not path or not os.path.isfile(path):
+        return item
+    try:
+        summary = _public_song(song_summary(path))
+    except Exception:
+        return item
+    return {
+        "id": item["id"],
+        "artist": summary.get("artist") or "",
+        "title": summary.get("title") or "",
+        "album": summary.get("album") or "",
+        "year": summary.get("year"),
+        "album_id": summary.get("album_id"),
+        "cover": summary.get("cover"),
+        "duration_secs": summary.get("duration_secs"),
+    }
+
+
+def _hydrate_queue_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [_hydrate_queue_item(item) for item in items]
+
+
+def _remaining_queue(song_id: str | None, ids: list[str]) -> list[str]:
+    if song_id and song_id in ids:
+        return ids[ids.index(song_id) :]
+    if song_id:
+        return [song_id, *ids]
+    return ids
+
+
+def _remaining_queue_items(song_id: str | None, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ids = [item["id"] for item in items]
+    if song_id and song_id in ids:
+        return items[ids.index(song_id) :]
+    if song_id:
+        return [_hydrate_queue_item(_blank_queue_item(song_id)), *items]
+    return items
+
+
+def _clear_house_library() -> None:
+    with _player_lock:
+        _player_state["song_id"] = None
+        _player_state["media_url"] = None
+        _player_state["fetched_ids"] = set()
+        _player_state["queue_ids"] = []
+        _player_state["queue_items"] = []
+        _player_state["media_base_url"] = None
+        _player_state["ignore_stop_until"] = 0.0
+
+
+def _remember_house_play(
+    song_id: str, media_url: str, media_base_url: str, queue: list | None
+) -> tuple[list[str], list[dict[str, Any]]]:
+    origin = _media_origin(media_base_url)
+    items = _hydrate_queue_items(_remaining_queue_items(song_id, _parse_queue_entries(queue)))
+    ids = [item["id"] for item in items]
+    with _player_lock:
+        _player_state["song_id"] = song_id
+        _player_state["media_url"] = media_url
+        _player_state["fetched_ids"] = set()
+        _player_state["queue_ids"] = ids
+        _player_state["queue_items"] = items
+        _player_state["media_base_url"] = origin
+        _player_state["ignore_stop_until"] = time.monotonic() + HOUSE_STOP_GRACE_SECS
+    return ids, items
+
+
+def _house_queue_tick() -> None:
+    with _player_lock:
+        song_id = _player_state.get("song_id")
+        queue_ids = list(_player_state.get("queue_ids") or [])
+        queue_items = [dict(item) for item in (_player_state.get("queue_items") or [])]
+        media_base = _player_state.get("media_base_url")
+        ignore_until = float(_player_state.get("ignore_stop_until") or 0)
+    if not song_id or not media_base:
+        return
+    if time.monotonic() < ignore_until:
+        return
+    selected = _selected_devices()
+    if not selected:
+        return
+    target = _group_host_device(selected) if len(selected) >= 2 else selected[0]
+    try:
+        snap = playback_snapshot(target["host"])
+    except Up2StreamError:
+        return
+    status = str(snap.get("status") or "stop").lower()
+    if status != "stop":
+        return
+    if not _player_flags().get("media_fetched"):
+        return
+    if song_id in queue_ids:
+        cut = queue_ids.index(song_id) + 1
+        rest = queue_ids[cut:]
+        rest_items = queue_items[cut:] if len(queue_items) >= cut else []
+    else:
+        rest = queue_ids
+        rest_items = queue_items
+    next_id = None
+    while rest:
+        candidate = rest[0]
+        path = resolve_path_by_id(candidate)
+        if path and os.path.isfile(path):
+            next_id = candidate
+            break
+        rest = rest[1:]
+        if rest_items:
+            rest_items = rest_items[1:]
+    if not next_id:
+        with _player_lock:
+            if _player_state.get("song_id") == song_id:
+                _player_state["song_id"] = None
+                _player_state["media_url"] = None
+                _player_state["fetched_ids"] = set()
+                _player_state["queue_ids"] = []
+                _player_state["queue_items"] = []
+                _player_state["media_base_url"] = None
+                _player_state["ignore_stop_until"] = 0.0
+        return
+    if len(rest_items) != len(rest) or any(
+        not item or item.get("id") != sid for item, sid in zip(rest_items, rest)
+    ):
+        rest_items = [_blank_queue_item(sid) for sid in rest]
+    try:
+        media_url = _abs_media_url(media_base, next_id)
+        _play_url_on_selected(media_url)
+    except HTTPException:
+        return
+    with _player_lock:
+        if _player_state.get("song_id") != song_id:
+            return
+        _player_state["song_id"] = next_id
+        _player_state["media_url"] = media_url
+        _player_state["fetched_ids"] = set()
+        _player_state["queue_ids"] = rest
+        _player_state["queue_items"] = rest_items
+        _player_state["media_base_url"] = media_base
+        _player_state["ignore_stop_until"] = time.monotonic() + HOUSE_STOP_GRACE_SECS
+
+
+def _house_queue_loop() -> None:
+    while True:
+        time.sleep(1.0)
+        try:
+            _house_queue_tick()
+        except Exception as exc:
+            print(f"  [queue] advance failed: {exc}", file=sys.stderr)
+
+
+def _kick_house_queue() -> None:
+    threading.Thread(target=_house_queue_loop, name="coda-house-queue", daemon=True).start()
 
 
 def _live_device(device: dict, selected_ids: set[str], *, include_eq: bool = False) -> dict:
@@ -653,6 +938,8 @@ def _live_device(device: dict, selected_ids: set[str], *, include_eq: bool = Fal
     except Up2StreamError as e:
         out["reachable"] = False
         out["error"] = str(e)
+    out["note"] = str(device.get("note") or "").strip()
+    out["yamaha"] = bool(device.get("yamaha"))
     return out
 
 
@@ -1177,8 +1464,15 @@ def api_player_devices_add(body: PlayerDeviceBody):
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     cfg = _player_config()
-    device = {"id": secrets.token_hex(4), "name": name, "host": host}
+    device = {
+        "id": secrets.token_hex(4),
+        "name": name,
+        "host": host,
+        "note": body.note.strip()[:80],
+        "yamaha": False,
+    }
     cfg["devices"].append(device)
+    _assign_yamaha(cfg["devices"], device["id"], bool(body.yamaha))
     if not cfg["selected_ids"]:
         cfg["selected_ids"] = [device["id"]]
     _persist_player_config(cfg)
@@ -1199,6 +1493,8 @@ def api_player_devices_update(device_id: str, body: PlayerDeviceBody):
         if device["id"] == device_id:
             device["name"] = name
             device["host"] = host
+            device["note"] = body.note.strip()[:80]
+            _assign_yamaha(cfg["devices"], device_id, bool(body.yamaha))
             _persist_player_config(cfg)
             return device
     raise HTTPException(404, "Device not found")
@@ -1252,23 +1548,30 @@ def api_player_play(body: PlayerPlayBody):
     if not path or not os.path.isfile(path):
         raise HTTPException(404, "Song not found")
     media_url = _abs_media_url(body.media_base_url, body.song_id)
-    youtube_stop_stream()
-    selected = _require_selected_devices()
-    if len(selected) >= 2:
-        host, _guests = _ensure_group()
-        try:
-            up2_play(host["host"], media_url)
-        except Up2StreamError as e:
-            raise _player_http_error(e) from e
-        result = {"ok": True, "device_ids": [host["id"]], "errors": [], "group_host_id": host["id"]}
-    else:
-        _release_group()
-        result = _run_on_selected(lambda d: up2_play(d["host"], media_url))
-    _player_state["song_id"] = body.song_id
-    _player_state["media_url"] = media_url
-    _player_state["fetched_ids"] = set()
+    result = _play_url_on_selected(media_url)
+    remaining, items = _remember_house_play(
+        body.song_id, media_url, body.media_base_url, body.queue
+    )
     result["song_id"] = body.song_id
+    result["queue"] = remaining
+    result["queue_items"] = items
     return result
+
+
+@app.post("/api/player/queue")
+def api_player_queue(body: PlayerQueueBody):
+    raw: list | None = list(body.items) if body.items else body.song_ids
+    with _player_lock:
+        current = _player_state.get("song_id")
+    items = _hydrate_queue_items(_remaining_queue_items(current, _parse_queue_entries(raw)))
+    ids = [item["id"] for item in items]
+    with _player_lock:
+        current = _player_state.get("song_id")
+        items = _remaining_queue_items(current, items)
+        ids = [item["id"] for item in items]
+        _player_state["queue_ids"] = ids
+        _player_state["queue_items"] = items
+    return {"ok": True, "song_id": current, "queue": ids, "queue_items": items}
 
 
 @app.post("/api/player/pause")
@@ -1303,9 +1606,7 @@ def api_player_stop(body: PlayerStopBody | None = None):
     if body.ungroup or len(_selected_devices()) < 2:
         _release_group()
     youtube_stop_stream()
-    _player_state["song_id"] = None
-    _player_state["media_url"] = None
-    _player_state["fetched_ids"] = set()
+    _clear_house_library()
     return {"ok": True, "device_ids": [target["id"]], "errors": []}
 
 
@@ -1437,6 +1738,14 @@ def api_yamaha_program(body: YamahaProgramBody):
         raise _yamaha_http_error(e) from e
 
 
+@app.post("/api/yamaha/volume")
+def api_yamaha_volume(body: YamahaVolumeBody):
+    try:
+        return yamaha_set_volume(body.volume)
+    except (YamahaError, ValueError) as e:
+        raise _yamaha_http_error(e) from e
+
+
 def _play_url_on_selected(url: str) -> dict:
     youtube_stop_stream()
     selected = _require_selected_devices()
@@ -1501,6 +1810,7 @@ def api_radio_play(body: RadioPlayBody):
         "output": body.output,
     }
     if body.output == "up2stream":
+        _clear_house_library()
         result.update(_play_url_on_selected(url))
     return result
 
@@ -1684,10 +1994,12 @@ def api_youtube_play(body: YouTubePlayBody):
     if body.output == "up2stream":
         speaker_path = f"/api/youtube/stream/{item['id']}" if speaker_stream else file_path
         media_url = f"{_media_origin(body.media_base_url)}{speaker_path}"
+        _clear_house_library()
         result.update(_play_url_on_selected(media_url))
-        _player_state["song_id"] = None
-        _player_state["media_url"] = media_url
-        _player_state["fetched_ids"] = set()
+        with _player_lock:
+            _player_state["song_id"] = None
+            _player_state["media_url"] = media_url
+            _player_state["fetched_ids"] = set()
     return result
 
 
@@ -1762,10 +2074,12 @@ def api_youtube_seek(body: YouTubeSeekBody):
         f"{_media_origin(body.media_base_url)}"
         f"/api/youtube/stream/{body.video_id}?start={start:.1f}"
     )
+    _clear_house_library()
     result = _play_url_on_selected(media_url)
-    _player_state["song_id"] = None
-    _player_state["media_url"] = media_url
-    _player_state["fetched_ids"] = set()
+    with _player_lock:
+        _player_state["song_id"] = None
+        _player_state["media_url"] = media_url
+        _player_state["fetched_ids"] = set()
     result["seconds"] = start
     return result
 
@@ -2233,6 +2547,9 @@ def api_apply_high_confidence(body: BatchApplyBody):
         "applied": applied,
         "errors": errors,
     }
+
+
+_kick_house_queue()
 
 
 def main():

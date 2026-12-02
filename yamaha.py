@@ -113,14 +113,47 @@ def _value(rows: list[tuple[str, str, str]], unit: str, func: str) -> str | None
     return found
 
 
+VOL_MIN_DB = -80.5
+VOL_MAX_DB = 16.5
+
+
+def _parse_vol_db(value: str | None) -> float | None:
+    text = (value or "").strip()
+    if not text or text.lower() in {"mute", "---"}:
+        return None
+    try:
+        raw = float(text)
+    except ValueError:
+        return None
+    if abs(raw) >= 80.6:
+        raw = raw / 10.0
+    if raw < VOL_MIN_DB - 1 or raw > VOL_MAX_DB + 1:
+        return None
+    return raw
+
+
+def _vol_db_to_pct(db: float) -> int:
+    span = VOL_MAX_DB - VOL_MIN_DB
+    return max(0, min(100, int(round((db - VOL_MIN_DB) / span * 100))))
+
+
+def _pct_to_vol_db(pct: int) -> float:
+    span = VOL_MAX_DB - VOL_MIN_DB
+    db = VOL_MIN_DB + max(0, min(100, int(pct))) / 100.0 * span
+    return round(db * 2) / 2
+
+
 def status() -> dict:
-    """Power, current input, and the input names configured on the receiver."""
+    """Power, current input, volume, and the input names configured on the receiver."""
     with _lock:
-        lines = _exchange(["@MAIN:PWR=?", "@MAIN:INP=?", "@MAIN:SOUNDPRG=?", "@SYS:INPNAME=?"])
+        lines = _exchange(
+            ["@MAIN:PWR=?", "@MAIN:INP=?", "@MAIN:SOUNDPRG=?", "@MAIN:VOL=?", "@SYS:INPNAME=?"]
+        )
     rows = _rows(lines)
     power = _value(rows, "MAIN", "PWR")
     current = _value(rows, "MAIN", "INP")
     program = _value(rows, "MAIN", "SOUNDPRG")
+    volume_db = _parse_vol_db(_value(rows, "MAIN", "VOL"))
     inputs = _inputs_from(rows)
     if current and all(item["id"].upper() != current.upper() for item in inputs):
         inputs.append({"id": current, "name": current})
@@ -130,6 +163,8 @@ def status() -> dict:
         "power": power,
         "input": current,
         "program": program,
+        "volume_db": volume_db,
+        "volume": None if volume_db is None else _vol_db_to_pct(volume_db),
         "inputs": inputs,
     }
 
@@ -162,6 +197,29 @@ def set_program(program: str) -> dict:
         time.sleep(0.4)
     current = result.get("program") if result else None
     raise YamahaError(f"Yamaha receiver stayed on {current or 'its current program'}") from last_error
+
+
+def set_volume(volume: int) -> dict:
+    """Set main-zone volume from a 0–100 slider. Does not change power."""
+    db = _pct_to_vol_db(volume)
+    command = f"@MAIN:VOL={db:.1f}"
+    result: dict | None = None
+    last_error: Exception | None = None
+    for _attempt in range(4):
+        try:
+            with _lock:
+                _exchange([command], require_reply=False)
+            time.sleep(0.25)
+            result = status()
+        except YamahaError as exc:
+            last_error = exc
+            time.sleep(0.3)
+            continue
+        current = result.get("volume")
+        if current is not None and abs(int(current) - max(0, min(100, int(volume)))) <= 1:
+            return result
+        time.sleep(0.3)
+    raise YamahaError("Yamaha receiver did not change volume") from last_error
 
 
 def set_power(on: bool) -> dict:

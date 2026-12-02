@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Coda</title>
   <link rel="icon" href="/assets/favicon.png" type="image/png" />
   <link rel="apple-touch-icon" href="/assets/favicon.png" />
@@ -18,7 +21,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=51" />
+  <link rel="stylesheet" href="/static/app.css?v=57" />
 </head>
 <body>
   <div class="page">
@@ -31,21 +34,6 @@
           <span class="options-bars" aria-hidden="true"></span>
         </summary>
         <div class="options-panel">
-          <section class="options-section">
-            <span class="options-section-label">Receiver</span>
-            <label class="field">
-              <span>Input</span>
-              <select id="receiver-input" title="Yamaha RX-V673 input" disabled>
-                <option value="">Loading…</option>
-              </select>
-            </label>
-            <span class="output-hint" id="receiver-hint" hidden></span>
-            <button type="button" class="btn ghost" id="btn-receiver-power" disabled title="Turn the Yamaha main zone on or put it in standby">Power</button>
-            <div class="sound-toggle" role="group" aria-label="Sound program">
-              <button type="button" class="btn tiny" id="btn-sound-2ch" disabled>2 Channel Stereo</button>
-              <button type="button" class="btn tiny" id="btn-sound-7ch" disabled>7 Channel Stereo</button>
-            </div>
-          </section>
           <section class="options-section">
             <span class="options-section-label">Utilities</span>
             <button type="button" class="btn ghost" id="btn-directions">Directions</button>
@@ -62,6 +50,7 @@
       </div>
     </header>
 
+    <div class="player-dock" id="player-dock">
     <section class="now-box" id="now-box" hidden>
       <div class="now-box-main">
         <div class="now-box-art" id="now-box-art"></div>
@@ -76,6 +65,7 @@
                 </svg>
               </button>
               <button type="button" class="now-box-info" id="now-box-info" hidden aria-label="About this track">i</button>
+              <button type="button" class="now-box-collapse" id="btn-dock-toggle" aria-expanded="true" aria-label="Hide now playing" title="Hide now playing"></button>
             </span>
           </div>
           <p class="now-box-title" id="now-box-title"></p>
@@ -105,6 +95,26 @@
       </div>
     </section>
 
+    <div class="player-bar" id="player-bar" hidden>
+      <div class="player-top">
+        <div class="player-controls">
+          <button type="button" class="btn tiny" id="btn-pause" title="Pause / resume">Pause</button>
+          <button type="button" class="btn tiny" id="btn-next" title="Play the next queued song">Next</button>
+          <button type="button" class="btn tiny" id="btn-stop" title="Stop playback">Stop</button>
+        </div>
+        <button type="button" class="now-box-collapse player-dock-toggle" id="btn-dock-toggle-bar" aria-expanded="true" aria-label="Hide now playing" title="Hide now playing"></button>
+      </div>
+      <div class="queue-panel" id="queue-panel" hidden>
+        <div class="queue-head">
+          <button type="button" class="queue-toggle" id="btn-queue-toggle" aria-expanded="true" aria-controls="queue-list" title="Hide queue">Queue</button>
+          <button type="button" class="btn tiny" id="btn-queue-clear">Clear</button>
+        </div>
+        <ol class="queue-list" id="queue-list"></ol>
+      </div>
+      <audio id="player" preload="none"></audio>
+    </div>
+    </div>
+
     <details class="output-bar" id="output-bar">
       <summary class="output-summary">
         <span class="step-kicker"><span class="step-num">1</span> Output</span>
@@ -116,7 +126,7 @@
           <div class="output-send">
             <select id="output-select" title="Where Play sends audio">
               <option value="browser">Browser</option>
-              <option value="up2stream">UP2STREAM</option>
+              <option value="up2stream">House Location(s)</option>
             </select>
             <button type="button" class="btn device-add-btn" id="device-add-toggle" hidden aria-expanded="false" aria-controls="device-add" aria-label="Add speaker">+</button>
           </div>
@@ -133,6 +143,7 @@
           <form id="device-add" class="device-add" hidden autocomplete="off">
             <input name="name" type="text" placeholder="Name" aria-label="Speaker name" required maxlength="40" />
             <input name="host" type="text" placeholder="IP address" aria-label="Speaker IP address" required />
+            <input name="note" type="text" placeholder="Note (optional)" aria-label="Speaker note" maxlength="80" />
             <button type="submit" class="btn tiny">Add</button>
             <button type="button" class="btn tiny ghost" id="device-add-cancel">Cancel</button>
           </form>
@@ -172,6 +183,7 @@
 
       <div class="source-panel library-bar" id="library-panel" role="tabpanel" aria-labelledby="source-tab-library">
       <section class="toolbar browse-mode" aria-label="Filters">
+        <div class="toolbar-filters" id="library-filters">
         <div class="field search">
           <span class="search-label">
             <label for="search">Search</label>
@@ -219,6 +231,8 @@
             <div class="columns-panel" id="columns-panel"></div>
           </details>
         </div>
+        </div>
+        <button type="button" class="btn" id="btn-library-search" aria-expanded="false" aria-controls="library-filters">Search</button>
         <div class="toolbar-actions">
           <button type="button" class="btn" id="btn-play-all" title="Replace the queue with the songs in this table, in the current order, and start the first one.">Play all</button>
           <button type="button" class="btn" id="btn-shuffle-all" title="Replace the queue with the songs in this table, in random order, and start the first one.">Shuffle all</button>
@@ -238,7 +252,7 @@
         <button type="button" class="btn tiny" id="btn-edit-album" hidden>Edit album</button>
       </div>
       <section class="table-wrap">
-        <table class="songs" id="songs-table">
+        <table class="songs" id="songs-table" data-mode="tracks">
           <thead>
             <tr>
               <th data-col="art" aria-label="Cover"></th>
@@ -273,24 +287,6 @@
       </div>
     </section>
 
-    <div class="player-bar" id="player-bar" hidden>
-      <div class="player-top">
-        <div class="player-controls">
-          <button type="button" class="btn tiny" id="btn-pause" title="Pause / resume">Pause</button>
-          <button type="button" class="btn tiny" id="btn-next" title="Play the next queued song">Next</button>
-          <button type="button" class="btn tiny" id="btn-stop" title="Stop playback">Stop</button>
-        </div>
-      </div>
-      <div class="queue-panel" id="queue-panel" hidden>
-        <div class="queue-head">
-          <button type="button" class="queue-toggle" id="btn-queue-toggle" aria-expanded="true" aria-controls="queue-list" title="Hide queue">Queue</button>
-          <button type="button" class="btn tiny" id="btn-queue-clear">Clear</button>
-        </div>
-        <ol class="queue-list" id="queue-list"></ol>
-      </div>
-      <audio id="player" preload="none"></audio>
-    </div>
-
     <p class="status" id="status" role="status"></p>
   </div>
 
@@ -305,16 +301,48 @@
     </form>
   </dialog>
 
+  <dialog id="receiver-dialog" class="receiver-dialog">
+    <form method="dialog">
+      <h2>Yamaha receiver</h2>
+      <button type="button" class="btn ghost" id="btn-receiver-power" disabled title="Turn the Yamaha main zone on or put it in standby">Power</button>
+      <div class="receiver-volume" id="receiver-volume">
+        <span class="group-volume-label">Volume</span>
+        <button type="button" class="volume-nudge" id="receiver-volume-down" aria-label="Quieter" disabled>−</button>
+        <input type="range" id="receiver-volume-slider" class="volume-slider" min="0" max="100" value="0" step="1" aria-label="Receiver volume" disabled />
+        <button type="button" class="volume-nudge" id="receiver-volume-up" aria-label="Louder" disabled>+</button>
+        <span class="device-vol" id="receiver-volume-value">0</span>
+      </div>
+      <label class="field">
+        <span>Input</span>
+        <select id="receiver-input" title="Yamaha RX-V673 input" disabled>
+          <option value="">Loading…</option>
+        </select>
+      </label>
+      <div class="sound-toggle" role="group" aria-label="Sound program">
+        <button type="button" class="btn tiny" id="btn-sound-2ch" disabled>2 Channel Stereo</button>
+        <button type="button" class="btn tiny" id="btn-sound-7ch" disabled>7 Channel Stereo</button>
+      </div>
+      <span class="output-hint" id="receiver-hint" hidden></span>
+      <div class="dialog-actions">
+        <button type="submit" class="btn ghost">Close</button>
+      </div>
+    </form>
+  </dialog>
+
   <dialog id="directions-dialog" class="directions-dialog">
     <form method="dialog">
       <h2>Directions</h2>
       <div class="directions-body">
-        <p>Choose Output first. Browser plays on this page. UP2STREAM plays on the checked speakers. Add a speaker with its name and IP address. With more than one speaker checked, they sync through the Living Room speaker.</p>
-        <p>Then choose a Source tab: Radio, Local music, or YouTube.</p>
-        <p>Radio: search, save favorites, and play. Starting a station stops the current song. Stopping the station does not resume the queue. HLS stations play in the browser only.</p>
-        <p>YouTube: paste a video link and play. The first play waits while the audio downloads. Starting a video stops the current song or station and does not resume the queue.</p>
-        <p>Local music: search lists albums by artist unless Songs is selected. Filter and sort the table. Play starts a song. Queue adds it. Play all and Shuffle all replace the queue with the songs currently shown. Pause, next, stop, and the queue stay in the player bar when you switch Source tabs.</p>
-        <p>The menu turns the receiver on or off, picks its input, and chooses 2 Channel Stereo or 7 Channel Stereo. The receiver does not turn on by itself. Utilities cover library stats, the database, tag editing, album art, rescan, and CSV matching.</p>
+        <p><strong>Step 1: Choose where to listen.</strong><br />
+        Click Output, then select Browser to listen on this device or House Location(s) to use the house speakers. For house speakers, check the rooms you want to play music in.</p>
+        <p><strong>Step 2: Choose what to play.</strong><br />
+        Open Source and choose:</p>
+        <ul>
+          <li>Radio: Search for an online radio station or select a favorite.</li>
+          <li>Local Music: Select music from Jeff’s collection.</li>
+          <li>YouTube: Paste a YouTube link.</li>
+        </ul>
+        <p>Click Play to start listening.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
@@ -436,6 +464,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=59"></script>
+  <script src="/static/app.js?v=68"></script>
 </body>
 </html>
