@@ -37,6 +37,8 @@ curate_config.json
 # Local UP2STREAM host
 player_config.json
 player_config.json.tmp
+library_queue.json
+library_queue.json.tmp
 radio_favorites.json
 radio_favorites.json.tmp
 

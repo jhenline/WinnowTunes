@@ -64,6 +64,7 @@ Each track has one rating stored in `catalog.sqlite`: **unrated** (default), **d
 
 - **Play** starts a song. **Queue** adds it.
 - **Play all** and **Shuffle all** replace the queue with the songs currently shown and start the first one.
+- The local music queue (tracks, order, and which row is current) is stored in `library_queue.json` on the server. Any browser on your network loads that queue on refresh, so you can build a queue on one device and continue on another. Editing the queue on two devices before either refreshes uses last-write-wins; the newer save wins and the other tab picks up the server copy on its next sync or refresh. **Send to**, **Skip disliked tracks**, and **Ask where to play** stay in each browser’s storage, not in the shared queue file.
 - The player bar stays available when the library is collapsed: pause, next, stop, seek, and the queue.
 - On an album, **Edit album** writes the title, artist, year, and genre you type onto every track in that album.
 

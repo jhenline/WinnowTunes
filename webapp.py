@@ -131,6 +131,8 @@ STATIC_DIR = os.path.join(ROOT, "static")
 TEMPLATES_DIR = os.path.join(ROOT, "templates")
 ASSETS_DIR = os.path.join(ROOT, "assets")
 PLAYER_CONFIG_FILE = os.path.join(ROOT, "player_config.json")
+LIBRARY_QUEUE_FILE = os.path.join(ROOT, "library_queue.json")
+_library_queue_lock = threading.Lock()
 _player_state: dict[str, Any] = {
     "song_id": None,
     "media_url": None,
@@ -255,6 +257,7 @@ class PlayerQueueItem(BaseModel):
     album_id: int | None = None
     cover: str | None = None
     duration_secs: float | None = None
+    rating: str | None = None
 
 
 class PlayerPlayBody(BaseModel):
@@ -266,6 +269,12 @@ class PlayerPlayBody(BaseModel):
 class PlayerQueueBody(BaseModel):
     song_ids: list[str] = Field(default_factory=list)
     items: list[PlayerQueueItem] | None = None
+
+
+class LibraryQueuePutBody(BaseModel):
+    items: list[PlayerQueueItem] = Field(default_factory=list)
+    index: int = -1
+    revision: int = Field(ge=0)
 
 
 class PlayerSeekBody(BaseModel):
@@ -479,6 +488,103 @@ def _persist_player_config(cfg: dict) -> dict:
     migrated = _migrate_player_config(cfg)
     _save_player_config(migrated)
     return migrated
+
+
+def _default_library_queue() -> dict[str, Any]:
+    return {"items": [], "index": -1, "revision": 0, "updated_at": 0.0}
+
+
+def _normalize_library_queue_item(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, PlayerQueueItem):
+        raw = raw.model_dump()
+    if not isinstance(raw, dict):
+        return None
+    sid = str(raw.get("id") or "").strip()
+    if not sid:
+        return None
+    item: dict[str, Any] = {
+        "id": sid,
+        "artist": str(raw.get("artist") or ""),
+        "title": str(raw.get("title") or ""),
+        "album": str(raw.get("album") or ""),
+        "year": raw.get("year"),
+        "album_id": raw.get("album_id"),
+        "cover": raw.get("cover"),
+        "duration_secs": raw.get("duration_secs"),
+    }
+    rating = raw.get("rating")
+    if rating in ("dislike", "like", "love"):
+        item["rating"] = rating
+    return item
+
+
+def _migrate_library_queue(raw: dict) -> dict[str, Any]:
+    base = _default_library_queue()
+    if not isinstance(raw, dict):
+        return base
+    items_in = raw.get("items") if isinstance(raw.get("items"), list) else []
+    items: list[dict[str, Any]] = []
+    for entry in items_in:
+        norm = _normalize_library_queue_item(entry)
+        if norm:
+            items.append(norm)
+    index = int(raw.get("index") if raw.get("index") is not None else -1)
+    if index >= len(items):
+        index = len(items) - 1 if items else -1
+    if items and index < -1:
+        index = -1
+    revision = int(raw.get("revision") or 0)
+    if revision < 0:
+        revision = 0
+    updated_at = float(raw.get("updated_at") or 0.0)
+    return {
+        "items": items,
+        "index": index,
+        "revision": revision,
+        "updated_at": updated_at,
+    }
+
+
+def _load_library_queue_file() -> dict[str, Any]:
+    try:
+        with open(LIBRARY_QUEUE_FILE, encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return _migrate_library_queue(data)
+    except (OSError, json.JSONDecodeError):
+        pass
+    return _default_library_queue()
+
+
+def _save_library_queue(state: dict[str, Any]) -> None:
+    migrated = _migrate_library_queue(state)
+    tmp = LIBRARY_QUEUE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(migrated, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, LIBRARY_QUEUE_FILE)
+
+
+def _library_queue_snapshot() -> dict[str, Any]:
+    with _library_queue_lock:
+        return _load_library_queue_file()
+
+
+def _persist_library_queue_index_for_song(song_id: str | None) -> None:
+    if not song_id:
+        return
+    with _library_queue_lock:
+        state = _load_library_queue_file()
+        items = state["items"]
+        idx = next((i for i, it in enumerate(items) if it.get("id") == song_id), None)
+        if idx is None:
+            return
+        if state["index"] == idx:
+            return
+        state["index"] = idx
+        state["revision"] = int(state["revision"]) + 1
+        state["updated_at"] = time.time()
+        _save_library_queue(state)
 
 
 def _player_host() -> str | None:
@@ -863,6 +969,7 @@ def _remember_house_play(
         _player_state["queue_items"] = items
         _player_state["media_base_url"] = origin
         _player_state["ignore_stop_until"] = time.monotonic() + HOUSE_STOP_GRACE_SECS
+    _persist_library_queue_index_for_song(song_id)
     return ids, items
 
 
@@ -937,6 +1044,7 @@ def _house_queue_tick() -> None:
         _player_state["queue_items"] = rest_items
         _player_state["media_base_url"] = media_base
         _player_state["ignore_stop_until"] = time.monotonic() + HOUSE_STOP_GRACE_SECS
+    _persist_library_queue_index_for_song(next_id)
 
 
 def _house_queue_loop() -> None:
@@ -1643,6 +1751,47 @@ def api_player_play(body: PlayerPlayBody):
     result["queue"] = remaining
     result["queue_items"] = items
     return result
+
+
+@app.get("/api/player/library-queue")
+def api_get_library_queue():
+    return _library_queue_snapshot()
+
+
+@app.put("/api/player/library-queue")
+def api_put_library_queue(body: LibraryQueuePutBody):
+    items: list[dict[str, Any]] = []
+    for entry in body.items:
+        norm = _normalize_library_queue_item(entry)
+        if norm:
+            items.append(norm)
+    index = body.index
+    if not items:
+        index = -1
+    elif index < -1:
+        index = -1
+    elif index >= len(items):
+        index = len(items) - 1
+    with _library_queue_lock:
+        current = _load_library_queue_file()
+        if body.revision != current["revision"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Queue revision mismatch",
+                    "revision": current["revision"],
+                    "items": current["items"],
+                    "index": current["index"],
+                },
+            )
+        new_state = {
+            "items": items,
+            "index": index,
+            "revision": int(current["revision"]) + 1,
+            "updated_at": time.time(),
+        }
+        _save_library_queue(new_state)
+        return new_state
 
 
 @app.post("/api/player/queue")

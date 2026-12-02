@@ -124,6 +124,9 @@
   const dockToggleBar = $("btn-dock-toggle-bar");
   let queue = [];
   let queueIndex = -1;
+  let queueRevision = 0;
+  let queueSyncInFlight = false;
+  let queueNeedsSync = false;
   let queueAdvancing = false;
   let suppressQueueAdvance = false;
   let queueActivated = false;
@@ -1059,16 +1062,92 @@
     }
   }
 
+  function applyServerQueueState(data) {
+    const items = data && Array.isArray(data.items) ? data.items : [];
+    queue = items.filter((item) => item && item.id);
+    const index = Number(data && data.index);
+    queueIndex = Number.isInteger(index) && index >= 0 && index < queue.length ? index : queue.length ? 0 : -1;
+    queueRevision = Number(data && data.revision);
+    if (!Number.isFinite(queueRevision) || queueRevision < 0) queueRevision = 0;
+    try {
+      localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ items: queue, index: queueIndex }));
+    } catch {
+      /* storage full; the queue still works for this page view */
+    }
+  }
+
   function loadQueue() {
     try {
       const raw = JSON.parse(localStorage.getItem(QUEUE_STORAGE_KEY) || "null");
-      const items = raw && Array.isArray(raw.items) ? raw.items : [];
-      queue = items.filter((item) => item && item.id);
-      const index = Number(raw && raw.index);
-      queueIndex = Number.isInteger(index) && index >= 0 && index < queue.length ? index : queue.length ? 0 : -1;
+      applyServerQueueState(raw || { items: [], index: -1, revision: 0 });
     } catch {
       queue = [];
       queueIndex = -1;
+      queueRevision = 0;
+    }
+  }
+
+  async function loadQueueFromServer() {
+    let localBackup = null;
+    try {
+      localBackup = JSON.parse(localStorage.getItem(QUEUE_STORAGE_KEY) || "null");
+    } catch {
+      localBackup = null;
+    }
+    try {
+      const data = await api("/api/player/library-queue");
+      const serverEmpty = !(data.items && data.items.length);
+      const localItems =
+        localBackup && Array.isArray(localBackup.items)
+          ? localBackup.items.filter((item) => item && item.id)
+          : [];
+      if (serverEmpty && localItems.length) {
+        const index = Number(localBackup && localBackup.index);
+        applyServerQueueState({
+          items: localItems,
+          index: Number.isInteger(index) ? index : -1,
+          revision: data.revision,
+        });
+        await syncQueueToServer();
+        return;
+      }
+      applyServerQueueState(data);
+    } catch {
+      loadQueue();
+      if (queue.length) {
+        ensureQueueSynced();
+      }
+    }
+  }
+
+  async function ensureQueueSynced() {
+    if (queueSyncInFlight) {
+      queueNeedsSync = true;
+      return;
+    }
+    queueSyncInFlight = true;
+    try {
+      do {
+        queueNeedsSync = false;
+        await syncQueueToServer();
+      } while (queueNeedsSync);
+    } catch {
+      /* offline or server unavailable */
+    } finally {
+      queueSyncInFlight = false;
+    }
+  }
+
+  function flushQueueKeepalive() {
+    try {
+      fetch("/api/player/library-queue", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: queue, index: queueIndex, revision: queueRevision }),
+        keepalive: true,
+      });
+    } catch {
+      /* tab closing */
     }
   }
 
@@ -1077,6 +1156,35 @@
       localStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify({ items: queue, index: queueIndex }));
     } catch {
       /* storage full; the queue still works for this page view */
+    }
+    ensureQueueSynced();
+  }
+
+  async function syncQueueToServer() {
+    const res = await fetch("/api/player/library-queue", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items: queue, index: queueIndex, revision: queueRevision }),
+    });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      return;
+    }
+    if (res.ok && data) {
+      queueRevision = data.revision;
+      return;
+    }
+    if (res.status === 409 && data && data.detail && typeof data.detail === "object") {
+      const d = data.detail;
+      applyServerQueueState({
+        items: d.items,
+        index: d.index,
+        revision: d.revision,
+      });
+      renderQueue();
     }
   }
 
@@ -1184,12 +1292,8 @@
     });
   }
 
-  async function adoptHouseQueue(songId, remainingIds, queueItems) {
-    const serverItems = serverRemainingItems(songId, remainingIds, queueItems);
-    const serverIds = serverItems.map((item) => item.id);
-    if (songId && remainingIdsMatch(serverIds) && applyPlaybackSong(songId)) return true;
-    if (!serverItems.length) return applyPlaybackSong(songId);
-    for (const item of serverItems) {
+  async function hydrateQueueItems(items) {
+    for (const item of items) {
       if (item.title || item.artist) continue;
       const fromLib = songById(item.id);
       if (fromLib) {
@@ -1203,6 +1307,26 @@
         /* leave placeholder */
       }
     }
+  }
+
+  async function adoptHouseQueue(songId, remainingIds, queueItems) {
+    const serverItems = serverRemainingItems(songId, remainingIds, queueItems);
+    const serverIds = serverItems.map((item) => item.id);
+    if (songId && queue.length) {
+      const idx = queue.findIndex((item) => item.id === songId);
+      if (idx >= 0) {
+        await hydrateQueueItems(queue);
+        if (idx !== queueIndex) {
+          queueIndex = idx;
+          saveQueue();
+        }
+        renderQueue();
+        return applyPlaybackSong(songId);
+      }
+    }
+    if (songId && remainingIdsMatch(serverIds) && applyPlaybackSong(songId)) return true;
+    if (!serverItems.length) return applyPlaybackSong(songId);
+    await hydrateQueueItems(serverItems);
     queue = serverItems;
     queueIndex = 0;
     queueActivated = true;
@@ -4907,11 +5031,18 @@
     sync();
   }
 
-  loadQueue();
-  renderQueue();
-  bindPlayerDock();
-  restoreSession();
-  loadRadioFavorites().catch((err) => showRadioStatus(err.message, true));
-  loadToBuy().catch((err) => showRadioStatus(err.message, true));
-  loadSongs();
+  window.addEventListener("pagehide", flushQueueKeepalive);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushQueueKeepalive();
+  });
+
+  void (async () => {
+    await loadQueueFromServer();
+    renderQueue();
+    bindPlayerDock();
+    restoreSession();
+    loadRadioFavorites().catch((err) => showRadioStatus(err.message, true));
+    loadToBuy().catch((err) => showRadioStatus(err.message, true));
+    loadSongs();
+  })();
 })();
