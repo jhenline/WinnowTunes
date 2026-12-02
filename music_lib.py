@@ -201,6 +201,7 @@ def parse_artist_title_from_filename(path: str) -> tuple[str, str]:
         return parsed["artist"], parsed["title"]
     name = os.path.splitext(os.path.basename(path))[0]
     name = re.sub(r"\s*\(\d+\)\s*$", "", name)
+    name = re.sub(r"^\d{1,3}\s+", "", name)
     if " - " in name:
         artist, title = name.split(" - ", 1)
         return artist.strip(), title.strip()
@@ -1079,6 +1080,7 @@ def build_song_summary(
         "title": title,
         "album": tags.get("album") or "",
         "album_id": tags.get("album_id"),
+        "artist_id": tags.get("artist_id"),
         "cover": tags.get("cover"),
         "album_artist": _summary_album_artist(tags),
         "album_artist_credit": _summary_album_credit(tags),

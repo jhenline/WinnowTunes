@@ -855,7 +855,7 @@ def track_count() -> int:
             con.close()
 
 
-def list_artists(*, unverified_only: bool = False) -> list[dict]:
+def list_artists(*, unverified_only: bool = False, q: str | None = None) -> list[dict]:
     with _lock:
         con = connect()
         try:
@@ -886,6 +886,7 @@ def list_artists(*, unverified_only: bool = False) -> list[dict]:
                     )
                 )
             """
+            params: list = []
             if unverified_only:
                 sql += """
                    AND EXISTS (
@@ -898,8 +899,13 @@ def list_artists(*, unverified_only: bool = False) -> list[dict]:
                           )
                    )
                 """
+            query = " ".join((q or "").split())
+            if query:
+                like = _like_contains(query)
+                sql += " AND a.name LIKE ? ESCAPE '\\'"
+                params.append(like)
             sql += " ORDER BY a.name_key"
-            rows = con.execute(sql).fetchall()
+            rows = con.execute(sql, params).fetchall()
             return [
                 {
                     "id": row["id"],
@@ -1057,6 +1063,7 @@ def _row_tags(row: sqlite3.Row, genre: str) -> dict:
         "format": row["format"],
         "bitrate_kbps": row["bitrate_kbps"],
         "album_id": row["album_id"],
+        "artist_id": row["artist_id"],
         "album_artist_id": row["album_artist_id"],
         "cover": row["cover"],
         "verified": bool(row["verified"]),
@@ -1065,7 +1072,7 @@ def _row_tags(row: sqlite3.Row, genre: str) -> dict:
 
 _TRACK_SQL = """
 SELECT t.id, t.path, t.title, t.disc, t.track_num, t.year, t.duration_secs, t.format, t.bitrate_kbps,
-       t.verified,
+       t.verified, t.artist_id,
        ar.name AS artist, al.id AS album_id, al.title AS album, al.cover AS cover,
        al.album_artist_id, aa.name AS album_artist, al.credit AS album_artist_credit
 FROM tracks t
@@ -1093,14 +1100,29 @@ def query_track_tags(
     *,
     artist_id: int | None = None,
     album_id: int | None = None,
+    artist_ids: list[int] | None = None,
+    album_ids: list[int] | None = None,
     q: str | None = None,
     limit: int | None = None,
 ) -> list[tuple[str, dict]]:
     clauses: list[str] = []
     params: list = []
-    if album_id is not None:
+    album_id_list = [n for n in (album_ids or []) if n is not None]
+    artist_id_list = [n for n in (artist_ids or []) if n is not None]
+    if album_id_list:
+        placeholders = ",".join("?" * len(album_id_list))
+        clauses.append(f"t.album_id IN ({placeholders})")
+        params.extend(album_id_list)
+    elif album_id is not None:
         clauses.append("t.album_id = ?")
         params.append(album_id)
+    elif artist_id_list:
+        placeholders = ",".join("?" * len(artist_id_list))
+        clauses.append(
+            f"(t.artist_id IN ({placeholders}) OR al.album_artist_id IN ({placeholders}))"
+        )
+        params.extend(artist_id_list)
+        params.extend(artist_id_list)
     elif artist_id is not None:
         clauses.append("(t.artist_id = ? OR al.album_artist_id = ?)")
         params.extend([artist_id, artist_id])

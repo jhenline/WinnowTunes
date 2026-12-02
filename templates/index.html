@@ -21,7 +21,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=59" />
+  <link rel="stylesheet" href="/static/app.css?v=65" />
 </head>
 <body>
   <div class="page">
@@ -183,17 +183,21 @@
 
       <div class="source-panel library-bar" id="library-panel" role="tabpanel" aria-labelledby="source-tab-library">
       <section class="toolbar browse-mode" aria-label="Filters">
-        <div class="toolbar-filters" id="library-filters">
         <div class="field search">
           <span class="search-label">
             <label for="search">Search</label>
             <span class="search-mode" role="group" aria-label="Search for">
-              <button type="button" id="search-mode-albums" aria-pressed="true">Albums</button>
+              <button type="button" id="search-mode-artists" aria-pressed="true">Artists</button>
+              <button type="button" id="search-mode-albums" aria-pressed="false">Albums</button>
               <button type="button" id="search-mode-songs" aria-pressed="false">Songs</button>
             </span>
           </span>
-          <input type="search" id="search" placeholder="Artist or album…" autocomplete="off" />
+          <div class="search-input-wrap">
+            <input type="search" id="search" placeholder="Artist…" autocomplete="off" />
+            <button type="button" class="search-clear" id="btn-search-clear" hidden aria-label="Clear search">×</button>
+          </div>
         </div>
+        <div class="toolbar-filters" id="library-filters">
         <label class="field">
           <span>Filter</span>
           <select id="confidence">
@@ -203,21 +207,13 @@
             <option value="missing">Missing</option>
           </select>
         </label>
-        <label class="field">
-          <span>Browse</span>
-          <select id="browse" title="Open one artist or album at a time">
-            <option value="artist" selected>Artist</option>
-            <option value="album">Album</option>
-            <option value="tracks">Tracks</option>
-          </select>
-        </label>
         <label class="field tracks-only" hidden>
           <span>Sort</span>
           <select id="sort">
             <option value="track">Track #</option>
             <option value="year">Year</option>
             <option value="artist">Artist</option>
-            <option value="title">Title</option>
+            <option value="title" selected>Title</option>
             <option value="genre">Genre</option>
             <option value="duration">Duration</option>
             <option value="format">Format</option>
@@ -232,7 +228,7 @@
           </details>
         </div>
         </div>
-        <button type="button" class="btn" id="btn-library-search" aria-expanded="false" aria-controls="library-filters">Search</button>
+        <button type="button" class="btn" id="btn-library-search" aria-expanded="false" aria-controls="library-filters">Filters</button>
         <div class="toolbar-actions">
           <button type="button" class="btn" id="btn-play-all" title="Replace the queue with the songs in this table, in the current order, and start the first one.">Play all</button>
           <button type="button" class="btn" id="btn-shuffle-all" title="Replace the queue with the songs in this table, in random order, and start the first one.">Shuffle all</button>
@@ -491,6 +487,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=71"></script>
+  <script src="/static/app.js?v=76"></script>
 </body>
 </html>

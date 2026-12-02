@@ -2,11 +2,11 @@
   const $ = (id) => document.getElementById(id);
 
   const searchEl = $("search");
+  const searchModeArtistsBtn = $("search-mode-artists");
   const searchModeAlbumsBtn = $("search-mode-albums");
   const searchModeSongsBtn = $("search-mode-songs");
   const confidenceEl = $("confidence");
   const sortEl = $("sort");
-  const browseEl = $("browse");
   const libraryCrumb = $("library-crumb");
   let libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
   const bodyEl = $("songs-body");
@@ -107,6 +107,8 @@
   const editCandidates = $("edit-candidates");
 
   let songs = [];
+  let artistRows = [];
+  let albumRows = [];
   let editingId = null;
   const QUEUE_STORAGE_KEY = "coda-queue";
   const NOW_PLAYING_KEY = "coda.nowPlaying";
@@ -182,7 +184,11 @@
   const COLUMNS_STORAGE_KEY = "coda.columns";
   const FIX_TAGS_KEY = "coda.fixTags";
   const SEARCH_MODE_KEY = "coda.searchMode";
-  let searchMode = localStorage.getItem(SEARCH_MODE_KEY) === "songs" ? "songs" : "albums";
+  function parseSearchMode(value) {
+    if (value === "songs" || value === "albums") return value;
+    return "artists";
+  }
+  let searchMode = parseSearchMode(localStorage.getItem(SEARCH_MODE_KEY));
   let fixTags = localStorage.getItem(FIX_TAGS_KEY) === "1";
 
   function loadColumnPrefs() {
@@ -229,16 +235,32 @@
   let librarySearchOpen = localStorage.getItem(LIBRARY_SEARCH_KEY) === "1";
   let libraryTableMode = "tracks";
 
+  function libraryFiltersMedia() {
+    return window.matchMedia("(pointer: coarse), (max-width: 900px)");
+  }
+
+  function applyLibraryFilterState() {
+    if (!librarySearchBtn) return;
+    librarySearchBtn.classList.toggle("has-active-filters", Boolean(confidenceEl.value));
+  }
+
   function applyLibrarySearchOpen() {
     if (libraryToolbar) libraryToolbar.classList.toggle("is-search-open", librarySearchOpen);
     if (!librarySearchBtn) return;
     librarySearchBtn.setAttribute("aria-expanded", librarySearchOpen ? "true" : "false");
+    librarySearchBtn.textContent = librarySearchOpen ? "Hide Filters" : "Filters";
+    applyLibraryFilterState();
   }
 
   function setLibrarySearchOpen(on) {
     librarySearchOpen = Boolean(on);
     localStorage.setItem(LIBRARY_SEARCH_KEY, librarySearchOpen ? "1" : "0");
     applyLibrarySearchOpen();
+  }
+
+  function closeLibraryFiltersAfterApply() {
+    if (libraryFiltersMedia().matches) setLibrarySearchOpen(false);
+    applyLibraryFilterState();
   }
 
   function visibleColumnCount() {
@@ -1883,8 +1905,11 @@
   );
 
   function renderRows() {
+    artistRows = [];
+    albumRows = [];
     setLibraryTableMode("tracks");
     const cols = Math.max(visibleColumnCount(), 1);
+    syncPlayAllButtons();
     if (!songs.length) {
       bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">No songs match these filters.</td></tr>`;
       applyColumnVisibility();
@@ -1905,7 +1930,11 @@
           <tr data-id="${s.id}" class="${playing}">
             <td data-col="art">${coverHtml(s.album_id, s.cover, "row")}</td>
             <td data-col="track">${s.track_num ?? "—"}</td>
-            <td data-col="artist">${escapeHtml(s.artist)}</td>
+            <td data-col="artist">${
+              s.artist_id
+                ? `<button type="button" class="browse-link" data-browse="artist" data-id="${s.artist_id}" data-name="${escapeHtml(s.artist || "")}">${escapeHtml(s.artist || "—")}</button>`
+                : escapeHtml(s.artist || "—")
+            }</td>
             <td data-col="title">${escapeHtml(s.title)}</td>
             <td data-col="album">${
               s.album_id
@@ -1950,7 +1979,8 @@
   }
 
   function renderCrumb() {
-    const parts = [`<button type="button" class="browse-link" data-browse="root">Artists</button>`];
+    const rootLabel = searchMode === "songs" ? "Songs" : searchMode === "albums" ? "Albums" : "Artists";
+    const parts = [`<button type="button" class="browse-link" data-browse="root">${rootLabel}</button>`];
     if (libraryView.artistId) {
       parts.push(
         `<button type="button" class="browse-link" data-browse="artist" data-id="${libraryView.artistId}" data-name="${escapeHtml(libraryView.artistName)}">${escapeHtml(libraryView.artistName)}</button>`
@@ -1963,12 +1993,17 @@
   }
 
   function renderArtists(rows) {
+    artistRows = Array.isArray(rows) ? rows : [];
+    albumRows = [];
     setLibraryTableMode("artists");
     const cols = libraryColumnCount();
-    if (!rows.length) {
-      const empty = unverifiedOnly()
-        ? "Every artist is verified."
-        : "No artists yet. Put albums in music/Artist/Album/ and run Rescan.";
+    syncPlayAllButtons();
+    if (!artistRows.length) {
+      const empty = searchEl.value.trim()
+        ? "No artists match this search."
+        : unverifiedOnly()
+          ? "Every artist is verified."
+          : "No artists yet. Put albums in music/Artist/Album/ and run Rescan.";
       bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">${empty}</td></tr>`;
       return;
     }
@@ -1994,15 +2029,20 @@
   }
 
   function renderAlbums(rows) {
+    albumRows = Array.isArray(rows) ? rows : [];
+    artistRows = [];
     setLibraryTableMode("albums");
     const cols = libraryColumnCount();
     const showArtist = showAlbumArtistColumn();
-    if (!rows.length) {
+    syncPlayAllButtons();
+    if (!albumRows.length) {
       const empty = searchEl.value.trim()
         ? "No albums match this search."
         : unverifiedOnly()
           ? "Every album is verified."
-          : "No albums for this artist. Choose Tracks to see loose songs.";
+          : libraryView.artistId
+            ? "No albums for this artist. Choose Songs to see loose songs."
+            : "No albums yet.";
       bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">${empty}</td></tr>`;
       return;
     }
@@ -2012,7 +2052,11 @@
           ? `${album.unverified_count} / ${album.track_count} not verified`
           : `${album.track_count} tracks`;
         const artistCell = showArtist
-          ? `<td data-col="artist">${escapeHtml(album.artist || "—")}</td>`
+          ? `<td data-col="artist">${
+              album.artist_id
+                ? `<button type="button" class="browse-link" data-browse="artist" data-id="${album.artist_id}" data-name="${escapeHtml(album.artist || "")}">${escapeHtml(album.artist || "—")}</button>`
+                : escapeHtml(album.artist || "—")
+            }</td>`
           : "";
         return `
           <tr>
@@ -2032,17 +2076,28 @@
       .join("");
   }
 
+  function persistSearchMode(mode) {
+    searchMode = mode === "songs" ? "songs" : mode === "albums" ? "albums" : "artists";
+    localStorage.setItem(SEARCH_MODE_KEY, searchMode);
+    applySearchMode();
+  }
+
+  function applySearchClear() {
+    const btn = $("btn-search-clear");
+    if (btn) btn.hidden = !searchEl.value;
+  }
+
   function openBrowse(kind, dataset) {
     if (searchEl.value) searchEl.value = "";
+    applySearchClear();
     if (kind === "root") {
       libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
-      browseEl.value = "artist";
     } else if (kind === "artist") {
       libraryView.artistId = dataset.id || "";
       libraryView.artistName = dataset.name || "";
       libraryView.albumId = "";
       libraryView.albumName = "";
-      browseEl.value = "album";
+      persistSearchMode("albums");
     } else if (kind === "album") {
       libraryView.albumId = dataset.id || "";
       libraryView.albumName = dataset.name || "";
@@ -2050,67 +2105,49 @@
         libraryView.artistId = dataset.artistId;
         libraryView.artistName = dataset.artistName || libraryView.artistName;
       }
-      browseEl.value = "tracks";
+      persistSearchMode("songs");
     }
     return loadSongs();
   }
 
-  function trackListShowing() {
-    if (searchEl.value.trim()) return searchMode === "songs";
-    return browseEl.value === "tracks";
+  function currentListCount() {
+    if (searchMode === "artists") return artistRows.length;
+    if (searchMode === "albums") return albumRows.length;
+    return songs.length;
   }
 
   function syncPlayAllButtons() {
-    const enabled = trackListShowing();
+    const enabled = currentListCount() > 0;
     $("btn-play-all").disabled = !enabled;
     $("btn-shuffle-all").disabled = !enabled;
   }
 
   function applySearchMode() {
-    const albums = searchMode !== "songs";
+    const artists = searchMode === "artists";
+    const albums = searchMode === "albums";
+    const songs = searchMode === "songs";
+    searchModeArtistsBtn.setAttribute("aria-pressed", artists ? "true" : "false");
     searchModeAlbumsBtn.setAttribute("aria-pressed", albums ? "true" : "false");
-    searchModeSongsBtn.setAttribute("aria-pressed", albums ? "false" : "true");
-    searchEl.placeholder = albums ? "Artist or album…" : "Artist or title…";
+    searchModeSongsBtn.setAttribute("aria-pressed", songs ? "true" : "false");
+    searchEl.placeholder = songs ? "Artist or title…" : albums ? "Artist or album…" : "Artist…";
   }
 
   function setSearchMode(mode) {
-    searchMode = mode === "songs" ? "songs" : "albums";
-    localStorage.setItem(SEARCH_MODE_KEY, searchMode);
-    applySearchMode();
+    persistSearchMode(mode);
     syncPlayAllButtons();
     return loadSongs();
   }
 
   async function loadSongs() {
     const q = searchEl.value.trim();
-    const browse = browseEl.value;
     renderCrumb();
     syncPlayAllButtons();
     setStatus("Loading…");
     try {
-      if (q && searchMode === "albums") {
-        songs = [];
-        const params = new URLSearchParams({ q });
-        if (unverifiedOnly()) params.set("unverified", "true");
-        const data = await api(`/api/library/albums?${params.toString()}`);
-        renderAlbums(data.albums || []);
-        const note = unverifiedOnly() ? " with unverified tracks" : "";
-        setStatus(`${data.total} album${data.total === 1 ? "" : "s"}${note}`);
-        return;
-      }
-      if (q) {
-        const params = new URLSearchParams({ q, sort: sortEl.value, order: "asc" });
-        applySongFilter(params);
-        const data = await api(`/api/songs?${params.toString()}`);
-        songs = data.songs || [];
-        renderRows();
-        const more = data.truncated ? `, showing ${songs.length}` : "";
-        setStatus(`${data.total} song${data.total === 1 ? "" : "s"}${more}`);
-        return;
-      }
-      if (browse === "artist") {
+      if (searchMode === "artists") {
         songs = [];
         const params = new URLSearchParams();
+        if (q) params.set("q", q);
         if (unverifiedOnly()) params.set("unverified", "true");
         const query = params.toString();
         const data = await api(`/api/library/artists${query ? `?${query}` : ""}`);
@@ -2119,16 +2156,10 @@
         setStatus(`${data.total} artist${data.total === 1 ? "" : "s"}${note} · ${data.library_total} tracks`);
         return;
       }
-      if (browse === "album") {
+      if (searchMode === "albums") {
         songs = [];
-        if (!libraryView.artistId && !unverifiedOnly()) {
-          setLibraryTableMode("albums");
-          const cols = libraryColumnCount();
-          bodyEl.innerHTML = `<tr><td colspan="${cols}" class="empty">Choose an artist first.</td></tr>`;
-          setStatus("Choose an artist");
-          return;
-        }
         const params = new URLSearchParams();
+        if (q) params.set("q", q);
         if (libraryView.artistId) params.set("artist_id", libraryView.artistId);
         if (unverifiedOnly()) params.set("unverified", "true");
         const data = await api(`/api/library/albums?${params.toString()}`);
@@ -2137,20 +2168,20 @@
         setStatus(`${data.total} album${data.total === 1 ? "" : "s"}${note}`);
         return;
       }
-      if (!libraryView.albumId && !libraryView.artistId && !unverifiedOnly()) {
-        songs = [];
-        renderRows();
-        setStatus("Choose an artist or album");
-        return;
-      }
-      const params = new URLSearchParams({ sort: sortEl.value, order: "asc" });
+      const albumTrackOrder = Boolean(libraryView.albumId) && !q;
+      const params = new URLSearchParams({
+        sort: albumTrackOrder ? "track" : sortEl.value,
+        order: "asc",
+      });
+      if (q) params.set("q", q);
       if (libraryView.albumId) params.set("album_id", libraryView.albumId);
       else if (libraryView.artistId) params.set("artist_id", libraryView.artistId);
       applySongFilter(params);
       const data = await api(`/api/songs?${params.toString()}`);
       songs = data.songs || [];
       renderRows();
-      setStatus(`${data.total} song${data.total === 1 ? "" : "s"}`);
+      const more = data.truncated ? `, showing ${songs.length}` : "";
+      setStatus(`${data.total} song${data.total === 1 ? "" : "s"}${more}`);
     } catch (err) {
       setStatus(err.message, true);
     }
@@ -2234,16 +2265,6 @@
     const browseBtn = e.target.closest("[data-browse]");
     if (!browseBtn) return;
     openBrowse(browseBtn.dataset.browse, browseBtn.dataset).catch((err) => setStatus(err.message, true));
-  });
-
-  browseEl.addEventListener("change", () => {
-    if (browseEl.value === "artist") {
-      libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
-    } else if (browseEl.value === "album") {
-      libraryView.albumId = "";
-      libraryView.albumName = "";
-    }
-    loadSongs();
   });
 
   bodyEl.addEventListener("click", async (e) => {
@@ -2905,16 +2926,76 @@
   });
 
   function playVisible(shuffle) {
-    if (libraryView.albumId && !searchEl.value.trim()) {
+    const q = searchEl.value.trim();
+    if (searchMode === "songs") {
+      if (libraryView.albumId && !q) {
+        const params = new URLSearchParams({
+          order: "asc",
+          full: "1",
+          album_id: libraryView.albumId,
+          sort: "track",
+        });
+        return playCollection(params, shuffle);
+      }
+      return playListed(shuffle);
+    }
+    if (searchMode === "albums") {
+      const ids = albumRows.map((album) => album.id).filter(Boolean);
+      if (!ids.length) {
+        setStatus("No songs to play");
+        return Promise.resolve();
+      }
+      if (ids.length === 1) {
+        const params = new URLSearchParams({
+          order: "asc",
+          full: "1",
+          album_id: String(ids[0]),
+          sort: "track",
+        });
+        return playCollection(params, shuffle);
+      }
+      if (libraryView.artistId && !q) {
+        const params = new URLSearchParams({
+          order: "asc",
+          full: "1",
+          artist_id: libraryView.artistId,
+          sort: "album",
+        });
+        return playCollection(params, shuffle);
+      }
       const params = new URLSearchParams({
         order: "asc",
         full: "1",
-        album_id: libraryView.albumId,
-        sort: "track",
+        sort: "album",
+        album_ids: ids.join(","),
       });
       return playCollection(params, shuffle);
     }
-    return playListed(shuffle);
+    const ids = artistRows.map((artist) => artist.id).filter(Boolean);
+    if (!ids.length) {
+      setStatus("No songs to play");
+      return Promise.resolve();
+    }
+    if (ids.length === 1) {
+      const params = new URLSearchParams({
+        order: "asc",
+        full: "1",
+        artist_id: String(ids[0]),
+        sort: "album",
+      });
+      return playCollection(params, shuffle);
+    }
+    if (!q) {
+      const params = new URLSearchParams({ order: "asc", full: "1", sort: "album" });
+      return playCollection(params, shuffle);
+    }
+    const params = new URLSearchParams({
+      order: "asc",
+      full: "1",
+      sort: "album",
+      artist_ids: ids.join(","),
+    });
+    return playCollection(params, shuffle);
   }
 
   $("btn-play-all").addEventListener("click", () => {
@@ -3061,9 +3142,29 @@
     librarySearchBtn.addEventListener("click", () => setLibrarySearchOpen(!librarySearchOpen));
   }
 
-  searchEl.addEventListener("input", scheduleLoad);
+  searchEl.addEventListener("input", () => {
+    applySearchClear();
+    scheduleLoad();
+  });
+  const searchClearBtn = $("btn-search-clear");
+  if (searchClearBtn) {
+    searchClearBtn.addEventListener("click", () => {
+      searchEl.value = "";
+      applySearchClear();
+      searchEl.focus();
+      loadSongs();
+    });
+  }
+  applySearchClear();
+  searchModeArtistsBtn.addEventListener("click", () => {
+    if (searchMode === "artists") return;
+    libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
+    setSearchMode("artists").catch((err) => setStatus(err.message, true));
+  });
   searchModeAlbumsBtn.addEventListener("click", () => {
     if (searchMode === "albums") return;
+    libraryView.albumId = "";
+    libraryView.albumName = "";
     setSearchMode("albums").catch((err) => setStatus(err.message, true));
   });
   searchModeSongsBtn.addEventListener("click", () => {
@@ -3071,8 +3172,14 @@
     setSearchMode("songs").catch((err) => setStatus(err.message, true));
   });
   applySearchMode();
-  confidenceEl.addEventListener("change", loadSongs);
-  sortEl.addEventListener("change", loadSongs);
+  confidenceEl.addEventListener("change", () => {
+    closeLibraryFiltersAfterApply();
+    loadSongs();
+  });
+  sortEl.addEventListener("change", () => {
+    closeLibraryFiltersAfterApply();
+    loadSongs();
+  });
   $("columns-panel").addEventListener("change", onColumnToggle);
 
   outputSelect.addEventListener("change", async () => {

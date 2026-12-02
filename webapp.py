@@ -338,6 +338,26 @@ def _public_song(s: dict) -> dict:
     return out
 
 
+def _parse_id_list(value: str | None) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    if not value:
+        return ids
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            n = int(part)
+        except ValueError:
+            continue
+        if n in seen:
+            continue
+        seen.add(n)
+        ids.append(n)
+    return ids
+
+
 def _list_songs() -> list[dict]:
     return get_library_summaries()
 
@@ -957,9 +977,9 @@ def favicon():
 
 
 @app.get("/api/library/artists")
-def api_library_artists(unverified: bool = False):
+def api_library_artists(unverified: bool = False, q: str = ""):
     sync_catalog()
-    artists = list_artists(unverified_only=unverified)
+    artists = list_artists(unverified_only=unverified, q=q)
     return {"total": len(artists), "library_total": track_count(), "artists": artists}
 
 
@@ -1180,6 +1200,8 @@ def api_songs(
     verified: bool | None = None,
     artist_id: int | None = None,
     album_id: int | None = None,
+    album_ids: str | None = None,
+    artist_ids: str | None = None,
     sort: str = Query(
         default="track",
         pattern="^(track|year|artist|title|confidence|genre|duration|format|album)$",
@@ -1188,30 +1210,36 @@ def api_songs(
     full: bool = False,
 ):
     sync_catalog()
-    scoped = bool((q or "").strip()) or artist_id is not None or album_id is not None or bool(confidence) or verified is not None
-    play_full = full and (artist_id is not None or album_id is not None)
-    if not scoped:
-        return {
-            "total": 0,
-            "library_total": track_count(),
-            "counts": {},
-            "verified": 0,
-            "songs": [],
-            "browse": "artists",
-        }
+    album_id_list = _parse_id_list(album_ids)
+    artist_id_list = _parse_id_list(artist_ids)
+    play_full = bool(full)
+    scoped = (
+        album_id is not None
+        or artist_id is not None
+        or bool(album_id_list)
+        or bool(artist_id_list)
+        or bool((q or "").strip())
+    )
 
-    if album_id is not None or artist_id is not None or (q or "").strip():
+    if scoped:
         meta = load_meta()
         cache = load_cache()
-        limit = None if play_full or album_id is not None else 500
-        rows = query_track_tags(artist_id=artist_id, album_id=album_id, q=q, limit=limit)
+        limit = None if play_full or album_id is not None or album_id_list else 500
+        rows = query_track_tags(
+            artist_id=artist_id,
+            album_id=album_id,
+            artist_ids=artist_id_list or None,
+            album_ids=album_id_list or None,
+            q=q,
+            limit=limit,
+        )
         songs = [build_song_summary(path, tags, meta=meta, cache=cache) for path, tags in rows]
         all_songs = songs
     else:
         all_songs = _list_songs()
         songs = all_songs
 
-    if q and album_id is None and artist_id is None:
+    if q and album_id is None and artist_id is None and not album_id_list and not artist_id_list:
         ql = q.lower().strip()
         songs = [
             s
@@ -1280,7 +1308,7 @@ def api_songs(
 
     shown = songs
     truncated = False
-    if not play_full and album_id is None and len(shown) > 500:
+    if not play_full and album_id is None and not album_id_list and len(shown) > 500:
         shown = shown[:500]
         truncated = True
 
