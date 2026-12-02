@@ -37,7 +37,7 @@
           <section class="options-section">
             <span class="options-section-label">Utilities</span>
             <button type="button" class="btn ghost" id="btn-directions">Directions</button>
-            <button type="button" class="btn ghost" id="btn-reset-output" title="Forget this device's Play to choice. The next Play will ask where to play.">Ask where to play next time</button>
+            <button type="button" class="btn ghost" id="btn-reset-output" title="Forget this device's Send to choice. The next Play will ask where to play.">Ask where to play next time</button>
             <button type="button" class="btn ghost" id="btn-library-stats">Library stats</button>
             <button type="button" class="btn ghost" id="btn-database">Database</button>
             <button type="button" class="btn ghost" id="btn-fix-tags" aria-pressed="false" title="Show year editing, Verify, and Edit. Edit and Edit album can look up MusicBrainz; Save is what writes the change.">Fix tags</button>
@@ -131,14 +131,13 @@
 
     <details class="output-bar" id="output-bar">
       <summary class="output-summary">
-        <span class="output-kicker">Play to</span>
+        <span class="output-kicker">Send to</span>
         <span class="output-dest" id="output-dest">Browser</span>
       </summary>
       <div class="output-body">
         <div class="field output-field">
-          <label for="output-select">Send to</label>
           <div class="output-send">
-            <select id="output-select" title="Where Play sends audio">
+            <select id="output-select" aria-label="Send to" title="Where Play sends audio">
               <option value="browser">Browser</option>
               <option value="up2stream">House Location(s)</option>
             </select>
@@ -391,7 +390,7 @@
           <li>YouTube: Paste a YouTube link.</li>
         </ul>
         <p>The first time, Coda asks whether to play on this device or the house speakers. For house speakers, check the rooms you want.</p>
-        <p>Change destination anytime from <strong>Play to</strong>.</p>
+        <p>Change destination anytime from <strong>Send to</strong>.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>

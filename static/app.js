@@ -1238,7 +1238,7 @@
   function renderPlayWhereRooms() {
     if (!playWhereRooms) return;
     if (!playerDevices.length) {
-      playWhereRooms.innerHTML = `<p class="device-host">Add a house location from Play to.</p>`;
+      playWhereRooms.innerHTML = `<p class="device-host">Add a house location from Send to.</p>`;
       return;
     }
     playWhereRooms.innerHTML = playerDevices
