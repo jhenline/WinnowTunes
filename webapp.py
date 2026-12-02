@@ -50,8 +50,12 @@ from catalog import (
     record_play,
     remove_to_buy,
     mark_paths_verified,
+    normalize_rating,
     save_track_about,
+    set_track_rating,
     set_track_verified,
+    song_excluded_for_playback,
+    song_matches_rating_filter,
     sync_catalog,
     recent_plays,
     top_artists,
@@ -181,6 +185,10 @@ class SongPatch(BaseModel):
     verified: bool | None = None
     notes: str | None = None
     apply_suggested: bool | None = None
+
+
+class SongRatingBody(BaseModel):
+    rating: Literal["dislike", "like", "love"] | None
 
 
 class AlbumMetadataBody(BaseModel):
@@ -1200,6 +1208,11 @@ def api_songs(
         description="Comma list: verified,high,medium,low,missing or 'needs_review'",
     ),
     verified: bool | None = None,
+    rating: str | None = Query(
+        default=None,
+        description="liked_loved, favorites, unrated, or disliked",
+    ),
+    exclude_disliked: bool = False,
     artist_id: int | None = None,
     album_id: int | None = None,
     album_ids: str | None = None,
@@ -1234,6 +1247,8 @@ def api_songs(
             album_ids=album_id_list or None,
             q=q,
             limit=limit,
+            rating=rating,
+            exclude_disliked=exclude_disliked,
         )
         songs = [build_song_summary(path, tags, meta=meta, cache=cache) for path, tags in rows]
         all_songs = songs
@@ -1268,6 +1283,15 @@ def api_songs(
 
     if verified is not None:
         songs = [s for s in songs if bool(s.get("verified")) is verified]
+
+    if rating:
+        songs = [s for s in songs if song_matches_rating_filter(s.get("rating"), rating)]
+    if exclude_disliked:
+        songs = [
+            s
+            for s in songs
+            if not song_excluded_for_playback(s.get("rating"), exclude_disliked=True)
+        ]
 
     reverse = order == "desc"
 
@@ -1330,6 +1354,21 @@ def api_song(song_id: str):
     if not path:
         raise HTTPException(404, "Song not found")
     seed_meta_for_songs([path])
+    return _public_song(song_summary(path))
+
+
+@app.put("/api/songs/{song_id}/rating")
+def api_set_song_rating(song_id: str, body: SongRatingBody):
+    path = resolve_path_by_id(song_id)
+    if not path:
+        raise HTTPException(404, "Song not found")
+    try:
+        normalized = normalize_rating(body.rating)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    if not set_track_rating(song_id, normalized):
+        raise HTTPException(404, "Song not found")
+    sync_catalog()
     return _public_song(song_summary(path))
 
 

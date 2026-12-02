@@ -21,7 +21,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=65" />
+  <link rel="stylesheet" href="/static/app.css?v=66" />
 </head>
 <body>
   <div class="page">
@@ -46,6 +46,13 @@
             <button type="button" class="btn ghost" id="btn-match-csv" title="Upload a CSV with artist,song_title columns and download matches found in your library.">Match CSV</button>
             <input type="file" id="match-csv-input" accept=".csv,text/csv" hidden />
           </section>
+          <section class="options-section">
+            <span class="options-section-label">Playback</span>
+            <label class="options-check">
+              <input type="checkbox" id="skip-disliked" />
+              Skip disliked tracks
+            </label>
+          </section>
         </div>
       </details>
       </div>
@@ -68,6 +75,12 @@
               <button type="button" class="now-box-info" id="now-box-info" hidden aria-label="About this track">i</button>
               <button type="button" class="now-box-collapse" id="btn-dock-toggle" aria-expanded="true" aria-label="Hide now playing" title="Hide now playing"></button>
             </span>
+          </div>
+          <div class="now-box-rating" id="now-box-rating" hidden role="group" aria-label="Track rating">
+            <button type="button" class="rating-btn" data-rating="dislike" aria-pressed="false" title="Dislike">Dislike</button>
+            <button type="button" class="rating-btn" data-rating="like" aria-pressed="false" title="Like">Like</button>
+            <button type="button" class="rating-btn" data-rating="love" aria-pressed="false" title="Love">Love</button>
+            <button type="button" class="rating-btn rating-clear" data-rating="" title="Clear rating (unrated)">Clear</button>
           </div>
           <p class="now-box-title" id="now-box-title"></p>
           <p class="now-box-album" id="now-box-album" hidden></p>
@@ -208,6 +221,16 @@
           </select>
         </label>
         <label class="field tracks-only" hidden>
+          <span>Rating</span>
+          <select id="rating-filter">
+            <option value="" selected>All tracks</option>
+            <option value="liked_loved">Liked &amp; loved</option>
+            <option value="favorites">Favorites</option>
+            <option value="unrated">Unrated</option>
+            <option value="disliked">Disliked</option>
+          </select>
+        </label>
+        <label class="field tracks-only" hidden>
           <span>Sort</span>
           <select id="sort">
             <option value="track">Track #</option>
@@ -260,6 +283,7 @@
               <th data-col="genre">Genre</th>
               <th data-col="duration">Duration</th>
               <th data-col="format">Format</th>
+              <th data-col="rating">Rating</th>
               <th data-col="confidence">Confidence</th>
               <th data-col="source">Source</th>
               <th data-col="actions">Actions</th>

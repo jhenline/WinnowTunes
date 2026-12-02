@@ -32,6 +32,8 @@ from music_lib import (
 DB_FILE = os.path.join(ROOT, "catalog.sqlite")
 ABOUT_PROMPT_EPOCH = 2
 _ABOUT_PROMPT_EPOCH_FILE = os.path.join(ROOT, "cache", "about_prompt_epoch")
+VALID_RATINGS = frozenset({"dislike", "like", "love"})
+RATING_FILTERS = frozenset({"liked_loved", "favorites", "unrated", "disliked"})
 _lock = threading.Lock()
 _GENRE_SPLIT = re.compile(r"\s*[;,]\s*")
 
@@ -159,7 +161,113 @@ def ensure_schema(con: sqlite3.Connection) -> None:
     for column in ("about_song", "about_artist", "about_confidence", "about_at"):
         if column not in track_columns:
             con.execute(f"ALTER TABLE tracks ADD COLUMN {column} TEXT")
+    if "rating" not in track_columns:
+        con.execute(
+            "ALTER TABLE tracks ADD COLUMN rating TEXT "
+            "CHECK (rating IS NULL OR rating IN ('dislike', 'like', 'love'))"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tracks_rating "
+            "ON tracks(rating) WHERE rating IS NOT NULL"
+        )
     _maybe_invalidate_about_cache(con)
+
+
+def normalize_rating(value: str | None) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip().lower()
+    if not text:
+        return None
+    if text not in VALID_RATINGS:
+        raise ValueError(f"rating must be one of {', '.join(sorted(VALID_RATINGS))} or cleared")
+    return text
+
+
+def _rating_filter_clause(rating: str | None, *, exclude_disliked: bool = False) -> tuple[str, list]:
+    """Return SQL fragment and params for rating browse / playback exclusion."""
+    parts: list[str] = []
+    params: list = []
+    key = (rating or "").strip().lower()
+    if key in RATING_FILTERS:
+        if key == "liked_loved":
+            parts.append("t.rating IN ('like', 'love')")
+        elif key == "favorites":
+            parts.append("t.rating = 'love'")
+        elif key == "unrated":
+            parts.append("t.rating IS NULL")
+        elif key == "disliked":
+            parts.append("t.rating = 'dislike'")
+    if exclude_disliked:
+        parts.append("(t.rating IS NULL OR t.rating != 'dislike')")
+    if not parts:
+        return "", []
+    return " AND ".join(parts), params
+
+
+def get_track_rating_by_path(path: str) -> str | None:
+    abs_path = os.path.abspath(path)
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            row = con.execute(
+                "SELECT rating FROM tracks WHERE path = ?",
+                (abs_path,),
+            ).fetchone()
+            if not row:
+                return None
+            return normalize_rating(row["rating"])
+        except ValueError:
+            return None
+        finally:
+            con.close()
+
+
+def set_track_rating(track_ref: str, rating: str | None) -> bool:
+    """Set or clear rating by track id or absolute path. Missing row is left alone."""
+    normalized = normalize_rating(rating)
+    with _lock:
+        con = connect()
+        try:
+            ensure_schema(con)
+            by_path = os.path.isabs(track_ref) or os.path.sep in track_ref
+            if by_path:
+                abs_path = os.path.abspath(track_ref)
+                cur = con.execute(
+                    "UPDATE tracks SET rating = ? WHERE path = ?",
+                    (normalized, abs_path),
+                )
+            else:
+                cur = con.execute(
+                    "UPDATE tracks SET rating = ? WHERE id = ?",
+                    (normalized, track_ref.strip()),
+                )
+            con.commit()
+            return cur.rowcount > 0
+        finally:
+            con.close()
+
+
+def song_matches_rating_filter(song_rating: str | None, rating_filter: str | None) -> bool:
+    """Filter in-memory song dicts the same way as _rating_filter_clause."""
+    key = (rating_filter or "").strip().lower()
+    r = song_rating or None
+    if key == "liked_loved":
+        return r in ("like", "love")
+    if key == "favorites":
+        return r == "love"
+    if key == "unrated":
+        return r is None
+    if key == "disliked":
+        return r == "dislike"
+    return True
+
+
+def song_excluded_for_playback(song_rating: str | None, *, exclude_disliked: bool) -> bool:
+    if not exclude_disliked:
+        return False
+    return (song_rating or None) == "dislike"
 
 
 def _maybe_invalidate_about_cache(con: sqlite3.Connection) -> None:
@@ -1124,12 +1232,13 @@ def _row_tags(row: sqlite3.Row, genre: str) -> dict:
         "album_artist_id": row["album_artist_id"],
         "cover": row["cover"],
         "verified": bool(row["verified"]),
+        "rating": normalize_rating(row["rating"]) if row["rating"] is not None else None,
     }
 
 
 _TRACK_SQL = """
 SELECT t.id, t.path, t.title, t.disc, t.track_num, t.year, t.duration_secs, t.format, t.bitrate_kbps,
-       t.verified, t.artist_id,
+       t.verified, t.rating, t.artist_id,
        ar.name AS artist, al.id AS album_id, al.title AS album, al.cover AS cover,
        al.album_artist_id, aa.name AS album_artist, al.credit AS album_artist_credit
 FROM tracks t
@@ -1161,6 +1270,8 @@ def query_track_tags(
     album_ids: list[int] | None = None,
     q: str | None = None,
     limit: int | None = None,
+    rating: str | None = None,
+    exclude_disliked: bool = False,
 ) -> list[tuple[str, dict]]:
     clauses: list[str] = []
     params: list = []
@@ -1189,6 +1300,10 @@ def query_track_tags(
             "(t.title LIKE ? OR ar.name LIKE ? OR al.title LIKE ? OR aa.name LIKE ? OR t.path LIKE ?)"
         )
         params.extend([like, like, like, like, like])
+    rating_sql, rating_params = _rating_filter_clause(rating, exclude_disliked=exclude_disliked)
+    if rating_sql:
+        clauses.append(rating_sql)
+        params.extend(rating_params)
     sql = _TRACK_SQL
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)

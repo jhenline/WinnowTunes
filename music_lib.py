@@ -895,10 +895,13 @@ def apply_metadata_fix(
     meta[new_key] = entry
     save_meta(meta)
 
-    from catalog import set_track_verified, sync_catalog
+    from catalog import get_track_rating_by_path, set_track_rating, set_track_verified, sync_catalog
 
+    old_rating = get_track_rating_by_path(path)
     sync_catalog()
     set_track_verified(new_path, bool(verified) and year is not None)
+    if old_rating is not None:
+        set_track_rating(new_path, old_rating)
 
     return refresh_library_cache_entry(
         new_path, meta=meta, cache=cache, old_path=path if path != new_path else None
@@ -1101,12 +1104,17 @@ def build_song_summary(
         "openai": entry.get("openai"),
         "updated_at": entry.get("updated_at"),
         "meta_key": key,
+        "rating": tags.get("rating") if tags.get("rating") in ("dislike", "like", "love") else None,
     }
 
 
 def song_summary(path: str, *, meta: dict | None = None, cache: dict | None = None) -> dict:
     """Build a UI/API-friendly song dict (reads tags from disk)."""
-    return build_song_summary(path, read_tags(path), meta=meta, cache=cache)
+    from catalog import get_track_rating_by_path
+
+    summary = build_song_summary(path, read_tags(path), meta=meta, cache=cache)
+    summary["rating"] = get_track_rating_by_path(path)
+    return summary
 
 
 def _file_mtime_ns(path: str) -> int | None:

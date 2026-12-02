@@ -206,6 +206,62 @@ body::before {
   gap: 0.35rem;
 }
 
+.now-box-rating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.15rem;
+}
+
+.now-box-rating[hidden] {
+  display: none !important;
+}
+
+.rating-btn {
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 0.2rem 0.55rem;
+  border: 1px solid var(--player-btn-line);
+  border-radius: 999px;
+  background: var(--player-btn);
+  color: var(--walnut-ink);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.rating-btn:hover {
+  background: var(--player-btn-hover);
+}
+
+.rating-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--player-btn));
+  font-weight: 600;
+}
+
+.rating-btn.rating-clear {
+  opacity: 0.85;
+}
+
+.options-check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+
+.options-check input {
+  accent-color: var(--accent);
+}
+
+.rating-cell {
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
 .now-box-info {
   flex-shrink: 0;
   width: 1.35rem;

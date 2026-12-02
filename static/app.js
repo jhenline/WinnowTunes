@@ -6,6 +6,8 @@
   const searchModeAlbumsBtn = $("search-mode-albums");
   const searchModeSongsBtn = $("search-mode-songs");
   const confidenceEl = $("confidence");
+  const ratingFilterEl = $("rating-filter");
+  const ratingFilterField = ratingFilterEl ? ratingFilterEl.closest(".field") : null;
   const sortEl = $("sort");
   const libraryCrumb = $("library-crumb");
   let libraryView = { artistId: "", artistName: "", albumId: "", albumName: "" };
@@ -36,6 +38,8 @@
   const nowBoxOwn = $("now-box-own");
   const nowBoxOwnActions = $("now-box-own-actions");
   const nowBoxOwnAdd = $("now-box-own-add");
+  const nowBoxRating = $("now-box-rating");
+  const skipDislikedEl = $("skip-disliked");
   let radioNowQuery = null;
   const aboutCache = new Map();
   const aboutPending = new Map();
@@ -166,6 +170,7 @@
     { id: "genre", label: "Genre" },
     { id: "duration", label: "Duration" },
     { id: "format", label: "Format" },
+    { id: "rating", label: "Rating" },
     { id: "confidence", label: "Confidence" },
     { id: "source", label: "Source" },
     { id: "actions", label: "Actions" },
@@ -180,12 +185,14 @@
     genre: true,
     duration: true,
     format: true,
+    rating: false,
     confidence: false,
     source: false,
     actions: true,
   };
   const COLUMNS_STORAGE_KEY = "coda.columns";
   const FIX_TAGS_KEY = "coda.fixTags";
+  const SKIP_DISLIKED_KEY = "coda.skipDisliked";
   const SEARCH_MODE_KEY = "coda.searchMode";
   function parseSearchMode(value) {
     if (value === "songs" || value === "albums") return value;
@@ -225,6 +232,7 @@
               <th data-col="genre">Genre</th>
               <th data-col="duration">Duration</th>
               <th data-col="format">Format</th>
+              <th data-col="rating">Rating</th>
               <th data-col="confidence">Confidence</th>
               <th data-col="source">Source</th>
               <th data-col="actions">Actions</th>`;
@@ -244,7 +252,11 @@
 
   function applyLibraryFilterState() {
     if (!librarySearchBtn) return;
-    librarySearchBtn.classList.toggle("has-active-filters", Boolean(confidenceEl.value));
+    const ratingActive = ratingFilterEl && ratingFilterEl.value;
+    librarySearchBtn.classList.toggle(
+      "has-active-filters",
+      Boolean(confidenceEl.value || ratingActive)
+    );
   }
 
   function applyLibrarySearchOpen() {
@@ -285,6 +297,7 @@
     songsTable.dataset.mode = mode;
     const tracks = mode === "tracks";
     sortField.hidden = !tracks;
+    if (ratingFilterField) ratingFilterField.hidden = !tracks;
     columnsField.hidden = !tracks;
     if (!tracks) $("columns-menu").open = false;
     libraryToolbar.classList.toggle("browse-mode", !tracks);
@@ -745,6 +758,7 @@
       timeDuration.textContent = formatTime(song.duration_secs);
     }
     syncPauseButton();
+    syncNowPlayingRating(songRating(song));
     if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     placePlayerBar();
@@ -761,7 +775,86 @@
       album_id: song.album_id || null,
       cover: song.cover || null,
       duration_secs: song.duration_secs ?? null,
+      rating: songRating(song),
     };
+  }
+
+  function songRating(song) {
+    const r = song && song.rating;
+    return r === "dislike" || r === "like" || r === "love" ? r : null;
+  }
+
+  function isDisliked(song) {
+    return songRating(song) === "dislike";
+  }
+
+  function skipDislikedEnabled() {
+    return localStorage.getItem(SKIP_DISLIKED_KEY) === "1";
+  }
+
+  function filterForPlayback(list) {
+    if (!skipDislikedEnabled()) return list;
+    return list.filter((s) => !isDisliked(s));
+  }
+
+  function filterQueueForPlayback(items, keepId) {
+    if (!skipDislikedEnabled()) return items;
+    return items.filter((item) => {
+      if (item.id === keepId) return true;
+      return !isDisliked(songFromQueueItem(item));
+    });
+  }
+
+  function nextQueueIndex(from) {
+    let i = from;
+    while (i + 1 < queue.length) {
+      i += 1;
+      const item = queue[i];
+      const song = songFromQueueItem(item);
+      if (!skipDislikedEnabled() || !isDisliked(song)) return i;
+    }
+    return -1;
+  }
+
+  function ratingLabel(rating) {
+    if (rating === "dislike") return "Dislike";
+    if (rating === "like") return "Like";
+    if (rating === "love") return "Love";
+    return "—";
+  }
+
+  function syncNowPlayingRating(rating) {
+    if (!nowBoxRating) return;
+    const show = Boolean(playingId) && !currentStation && !currentYoutube;
+    nowBoxRating.hidden = !show;
+    if (!show) return;
+    nowBoxRating.querySelectorAll("[data-rating]").forEach((btn) => {
+      const value = btn.dataset.rating;
+      const on = value ? value === rating : !rating;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+  }
+
+  function updateSongRatingLocal(songId, rating) {
+    const idx = songs.findIndex((s) => s.id === songId);
+    if (idx >= 0) songs[idx] = { ...songs[idx], rating: rating || null };
+    queue.forEach((item) => {
+      if (item.id === songId) item.rating = rating || null;
+    });
+    saveQueue();
+    if (playingId === songId) syncNowPlayingRating(rating);
+    if (libraryTableMode === "tracks") renderRows();
+  }
+
+  async function setSongRating(songId, rating) {
+    const updated = await api(`/api/songs/${encodeURIComponent(songId)}/rating`, {
+      method: "PUT",
+      body: JSON.stringify({ rating: rating || null }),
+    });
+    const id = updated.id || songId;
+    updateSongRatingLocal(id, updated.rating || null);
+    if (id !== songId) updateSongRatingLocal(songId, null);
+    return updated;
   }
 
   function songFromQueueItem(item) {
@@ -960,7 +1053,7 @@
 
   function syncHouseQueue() {
     if (!outputIsRemote() || !playingId) return;
-    const items = remainingQueueItems();
+    const items = filterQueueForPlayback(remainingQueueItems(), playingId);
     api("/api/player/queue", {
       method: "POST",
       body: JSON.stringify({ song_ids: items.map((item) => item.id), items }),
@@ -1306,16 +1399,31 @@
   async function advanceQueue() {
     if (queueAdvancing || suppressQueueAdvance) return;
     const startHere = !playingId && !queueActivated && queueIndex >= 0 && queueIndex < queue.length;
-    if (!startHere && (queueIndex < 0 || queueIndex + 1 >= queue.length)) {
-      if (playingId) {
-        await stopPlayback();
-        setStatus("Playback finished");
-      } else {
-        setStatus("End of queue");
+    if (!startHere) {
+      const next = nextQueueIndex(queueIndex);
+      if (next < 0) {
+        if (playingId) {
+          await stopPlayback();
+          setStatus("Playback finished");
+        } else {
+          setStatus("End of queue");
+        }
+        return;
       }
-      return;
+      queueIndex = next;
+    } else if (skipDislikedEnabled()) {
+      while (
+        queueIndex >= 0 &&
+        queueIndex < queue.length &&
+        isDisliked(songFromQueueItem(queue[queueIndex]))
+      ) {
+        queueIndex = nextQueueIndex(queueIndex);
+      }
+      if (queueIndex < 0 || queueIndex >= queue.length) {
+        setStatus("End of queue");
+        return;
+      }
     }
-    if (!startHere) queueIndex += 1;
     saveQueue();
     queueAdvancing = true;
     try {
@@ -1333,7 +1441,11 @@
       return;
     }
     if (!(await ensureOutputChosen())) return;
-    const items = source.map(queueItem);
+    const items = filterForPlayback(source).map(queueItem);
+    if (!items.length) {
+      setStatus(skipDislikedEnabled() ? "No playable songs (disliked tracks are skipped)" : "No songs to play");
+      return;
+    }
     if (shuffle) {
       for (let i = items.length - 1; i > 0; i -= 1) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -1352,6 +1464,7 @@
   async function playCollection(params, shuffle) {
     if (!(await ensureOutputChosen())) return;
     setStatus("Loading…");
+    if (skipDislikedEnabled()) params.set("exclude_disliked", "1");
     const data = await api(`/api/songs?${params.toString()}`);
     const list = data.songs || [];
     await playListed(shuffle, list);
@@ -1398,7 +1511,7 @@
       up2Hint.classList.remove("is-error");
       up2Hint.textContent = "Joining speakers…";
     }
-    const remaining = remainingQueueItems();
+    const remaining = filterQueueForPlayback(remainingQueueItems(), song.id);
     const queueItems =
       remaining[0] && remaining[0].id === song.id
         ? remaining
@@ -1455,6 +1568,11 @@
       if (playingId && data.song_id && data.song_id !== playingId) {
         const prevSong = resolvePlayingSong();
         if (prevSong) recordPlayOnEndedFallback(prevSong);
+        const hopItem = queue.find((item) => item.id === data.song_id);
+        if (skipDislikedEnabled() && hopItem && isDisliked(songFromQueueItem(hopItem))) {
+          advanceQueue().catch((err) => setStatus(err.message, true));
+          return;
+        }
         if (!applyPlaybackSong(data.song_id) && !adoptingHouseQueue) {
           adoptingHouseQueue = true;
           adoptHouseQueue(
@@ -1521,6 +1639,15 @@
         if (data.song_id && data.song_id !== playingId) {
           const prevSong = resolvePlayingSong();
           if (prevSong) recordPlayOnEndedFallback(prevSong);
+          const nextItem = queue.find((item) => item.id === data.song_id);
+          if (
+            skipDislikedEnabled() &&
+            nextItem &&
+            isDisliked(songFromQueueItem(nextItem))
+          ) {
+            advanceQueue().catch((err) => setStatus(err.message, true));
+            return;
+          }
           if (!applyPlaybackSong(data.song_id) && !adoptingHouseQueue) {
             adoptingHouseQueue = true;
             adoptHouseQueue(
@@ -1932,6 +2059,10 @@
     nowBoxArtist.hidden = !artistText;
     nowBoxArtist.textContent = artistText;
     nowBoxInfo.hidden = !library;
+    if (library) {
+      const rated = songById(playingId);
+      syncNowPlayingRating(rated ? songRating(rated) : null);
+    } else if (nowBoxRating) nowBoxRating.hidden = true;
   }
 
   function hideNowPlayingBox() {
@@ -1947,6 +2078,7 @@
     nowBoxArtist.hidden = true;
     nowBoxInfo.hidden = true;
     if (nowBoxLookup) nowBoxLookup.hidden = true;
+    if (nowBoxRating) nowBoxRating.hidden = true;
     radioNowQuery = null;
     clearOwnPrompt();
   }
@@ -2038,6 +2170,33 @@
     openAbout();
   });
 
+  if (nowBoxRating) {
+    nowBoxRating.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-rating]");
+      if (!btn || !playingId) return;
+      const raw = btn.dataset.rating;
+      const next = raw === "" ? null : raw;
+      try {
+        await setSongRating(playingId, next);
+      } catch (err) {
+        setStatus(err.message, true);
+      }
+    });
+  }
+
+  function applySkipDisliked(on) {
+    localStorage.setItem(SKIP_DISLIKED_KEY, on ? "1" : "0");
+    if (skipDislikedEl) skipDislikedEl.checked = on;
+  }
+
+  if (skipDislikedEl) {
+    applySkipDisliked(skipDislikedEnabled());
+    skipDislikedEl.addEventListener("change", () => {
+      applySkipDisliked(skipDislikedEl.checked);
+      closeOptionsMenu();
+    });
+  }
+
   document.body.addEventListener(
     "error",
     (event) => {
@@ -2096,6 +2255,7 @@
             <td data-col="genre">${escapeHtml(genre)}</td>
             <td data-col="duration">${duration}</td>
             <td data-col="format">${escapeHtml(formatDisplay(s))}</td>
+            <td data-col="rating" class="rating-cell">${escapeHtml(ratingLabel(songRating(s)))}</td>
             <td data-col="confidence"><span class="badge ${conf}">${conf}</span></td>
             <td data-col="source">${escapeHtml(s.source || "")}</td>
             <td data-col="actions">
@@ -2123,6 +2283,7 @@
   function applySongFilter(params) {
     if (unverifiedOnly()) params.set("verified", "false");
     else if (confidenceEl.value) params.set("confidence", confidenceEl.value);
+    if (ratingFilterEl && ratingFilterEl.value) params.set("rating", ratingFilterEl.value);
   }
 
   function renderCrumb() {
@@ -3325,6 +3486,12 @@
     closeLibraryFiltersAfterApply();
     loadSongs();
   });
+  if (ratingFilterEl) {
+    ratingFilterEl.addEventListener("change", () => {
+      closeLibraryFiltersAfterApply();
+      loadSongs();
+    });
+  }
   sortEl.addEventListener("change", () => {
     closeLibraryFiltersAfterApply();
     loadSongs();
