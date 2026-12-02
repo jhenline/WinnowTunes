@@ -14,10 +14,7 @@
   const bodyEl = $("songs-body");
   const statsEl = $("stats");
   const statusEl = $("status");
-  const fetchArtBtn = $("btn-fetch-art");
   const rescanBtn = $("btn-rescan");
-  const matchCsvBtn = $("btn-match-csv");
-  const matchCsvInput = $("match-csv-input");
   const lookupResultEl = $("lookup-result");
   const lookupResultTitle = $("lookup-result-title");
   const lookupResultDetail = $("lookup-result-detail");
@@ -197,7 +194,6 @@
     actions: true,
   };
   const COLUMNS_STORAGE_KEY = "coda.columns";
-  const FIX_TAGS_KEY = "coda.fixTags";
   const SKIP_DISLIKED_KEY = "coda.skipDisliked";
   const SEARCH_MODE_KEY = "coda.searchMode";
   function parseSearchMode(value) {
@@ -205,7 +201,6 @@
     return "artists";
   }
   let searchMode = parseSearchMode(localStorage.getItem(SEARCH_MODE_KEY));
-  let fixTags = localStorage.getItem(FIX_TAGS_KEY) === "1";
 
   function loadColumnPrefs() {
     try {
@@ -219,10 +214,6 @@
   }
 
   let columnPrefs = loadColumnPrefs();
-  if (!fixTags) {
-    columnPrefs.confidence = false;
-    columnPrefs.source = false;
-  }
 
   function saveColumnPrefs() {
     localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify(columnPrefs));
@@ -2436,11 +2427,7 @@
                 ? `<button type="button" class="browse-link" data-browse="album" data-id="${s.album_id}" data-name="${escapeHtml(s.album || "")}" data-artist-id="${s.album_artist_id || ""}" data-artist-name="${escapeHtml(s.album_artist || "")}">${escapeHtml(s.album || "Untitled")}</button>`
                 : escapeHtml(s.album || "—")
             }</td>
-            <td data-col="year">${
-              fixTags
-                ? `<input class="year-input" type="number" min="1900" max="2100" value="${year}" data-action="year" aria-label="Year for ${escapeHtml(s.title)}" />`
-                : escapeHtml(year === "" || year == null ? "—" : String(year))
-            }</td>
+            <td data-col="year">${escapeHtml(year === "" || year == null ? "—" : String(year))}</td>
             <td data-col="genre">${escapeHtml(genre)}</td>
             <td data-col="duration">${duration}</td>
             <td data-col="format">${escapeHtml(formatDisplay(s))}</td>
@@ -2452,11 +2439,6 @@
                 <button type="button" class="btn tiny" data-action="${s.id === playingId && !isPaused ? "pause" : "play"}">${s.id === playingId && !isPaused ? "Pause" : "Play"}</button>
                 <button type="button" class="btn tiny" data-action="queue">Queue</button>
                 <button type="button" class="btn tiny" data-action="edit">Edit</button>
-                ${
-                  fixTags
-                    ? `<button type="button" class="btn tiny" data-action="verify" title="Accept the current year as correct and mark the song verified."${s.verified ? " disabled" : ""}>Verify</button>`
-                    : ""
-                }
               </div>
             </td>
           </tr>`;
@@ -2844,44 +2826,12 @@
         isPaused = true;
         syncPauseButton();
         updateRowPlayButtons();
-      } else if (action === "verify") {
-        btn.disabled = true;
-        const yearInput = row.querySelector(".year-input");
-        const yearVal = yearInput && yearInput.value ? Number(yearInput.value) : song.year;
-        if (yearVal && yearVal !== song.year) {
-          await patchSong(id, { year: yearVal, verified: true });
-        } else {
-          await patchSong(id, { verified: true });
-        }
-        setStatus(`Verified: ${song.artist} — ${song.title}`);
-        await loadSongs();
       } else if (action === "edit") {
         openEdit(song);
       }
     } catch (err) {
       setStatus(err.message, true);
       btn.disabled = false;
-    }
-  });
-
-  bodyEl.addEventListener("change", async (e) => {
-    const input = e.target.closest(".year-input");
-    if (!input) return;
-    const row = input.closest("tr[data-id]");
-    if (!row) return;
-    const id = row.dataset.id;
-    const song = songById(id);
-    if (!song) return;
-    const year = input.value ? Number(input.value) : null;
-    if (!year || year === song.year) return;
-    try {
-      setStatus(`Saving year ${year}…`);
-      await patchSong(id, { year, verified: true });
-      setStatus(`Updated ${song.artist} — ${song.title} → ${year}`);
-      await loadSongs();
-    } catch (err) {
-      setStatus(err.message, true);
-      input.value = song.year ?? "";
     }
   });
 
@@ -3265,86 +3215,6 @@
       btn.disabled = false;
     }
   });
-
-  matchCsvBtn.addEventListener("click", () => {
-    matchCsvInput.value = "";
-    matchCsvInput.click();
-  });
-
-  matchCsvInput.addEventListener("change", async () => {
-    const file = matchCsvInput.files && matchCsvInput.files[0];
-    if (!file) return;
-    const btn = matchCsvBtn;
-    btn.disabled = true;
-    setStatus(`Matching CSV (${file.name})…`);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/match/csv", { method: "POST", body: form });
-      if (!res.ok) {
-        let detail = res.statusText;
-        try {
-          const errBody = await res.json();
-          detail = errBody.detail || detail;
-        } catch {
-          /* ignore */
-        }
-        throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
-      }
-      const matched = Number(res.headers.get("X-Match-Count") || 0);
-      const queried = Number(res.headers.get("X-Query-Count") || 0);
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "coda-matches.csv";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showLookupResult({
-        title: "CSV match complete",
-        detail: `Matched ${matched} of ${queried} row${queried === 1 ? "" : "s"}. Download started (coda-matches.csv).`,
-        tone: matched > 0 ? "success" : "warn",
-      });
-      setStatus(`Matched ${matched} of ${queried} CSV rows`);
-    } catch (err) {
-      showLookupResult({
-        title: "CSV match failed",
-        detail: err.message,
-        tone: "error",
-      });
-      setStatus(err.message, true);
-    } finally {
-      btn.disabled = false;
-      matchCsvInput.value = "";
-    }
-  });
-
-  fetchArtBtn.addEventListener("click", async () => {
-    const btn = fetchArtBtn;
-    btn.disabled = true;
-    setStatus("Fetching album art…");
-    try {
-      const data = await api("/api/library/art?limit=50&force=true", { method: "POST" });
-      const found = data.found || 0;
-      const missing = data.missing || 0;
-      const failed = data.failed || 0;
-      showLookupResult({
-        title: "Album art",
-        detail: `Saved ${found}. ${missing} album${missing === 1 ? "" : "s"} had no artwork. ${failed} could not be looked up.`,
-        tone: failed ? "warn" : found ? "success" : "muted",
-      });
-      setStatus(`Album art: ${found} saved`);
-      await loadSongs();
-    } catch (err) {
-      showLookupResult({ title: "Album art failed", detail: err.message, tone: "error" });
-      setStatus(err.message, true);
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
 
   async function resumeOrRestart() {
     if (outputIsRemote() && remotePollTimer) {
@@ -4234,30 +4104,7 @@
     optionsMenu.open = false;
   }
 
-  ["btn-fetch-art", "btn-rescan", "btn-match-csv"].forEach((id) => {
-    $(id).addEventListener("click", closeOptionsMenu);
-  });
-
-  function applyFixTags(on) {
-    fixTags = on;
-    localStorage.setItem(FIX_TAGS_KEY, on ? "1" : "0");
-    document.body.classList.toggle("fix-tags", on);
-    columnPrefs.confidence = on;
-    columnPrefs.source = on;
-    saveColumnPrefs();
-    renderColumnsPanel();
-    const button = $("btn-fix-tags");
-    button.setAttribute("aria-pressed", on ? "true" : "false");
-    if (libraryTableMode === "tracks") {
-      if (songs.length) renderRows();
-      else applyColumnVisibility();
-    }
-  }
-
-  applyFixTags(fixTags);
-  $("btn-fix-tags").addEventListener("click", () => {
-    applyFixTags(!fixTags);
-  });
+  $("btn-rescan").addEventListener("click", closeOptionsMenu);
 
   $("btn-directions").addEventListener("click", () => {
     closeOptionsMenu();

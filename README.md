@@ -96,14 +96,11 @@ These live in the options menu.
 | Action | What it does |
 |--------|----------------|
 | **Library stats** | Artist, album, and track counts, year-confidence totals, most-played tracks and artists, and a recent play log (tabbed) |
-| **Fix tags** | Shows the year field, Verify, and Edit on each track, and shows the Confidence and Source columns. Edit and Edit album can look up MusicBrainz |
-| **Fetch art** | Saves a cover for up to 50 albums that do not have one yet, and writes `folder.jpg` beside each of those albums |
 | **Rescan / Ingest** | Adds files in `music/` that are not in the library yet. Does not change tags |
-| **Match CSV** | Upload `artist,song_title` rows and download the ones found in the library |
 
-**Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Look up on MusicBrainz** fills the song form with a year and matching recordings, and **Suggest from MusicBrainz** does the same for an album year and genre. Neither writes until **Save & verify**. **Verify** accepts the current year without changing it. A song with no year cannot be verified.
+Fix tags on a **track** with **Edit** in the library table, or on an **album** with **Edit album** when browsing albums. **Edit** writes artist, title, album, album artist, year, genre, and notes. Artist or title changes also rename the file. The song is marked verified. **Look up on MusicBrainz** fills the song form with a year and matching recordings, and **Suggest from MusicBrainz** does the same for an album year and genre. Neither writes until **Save & verify**. A song with no year cannot be verified. Optional **Confidence** and **Source** columns are available from the Columns menu.
 
-Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`. **Edit album** can **Find covers** and pick a Cover Art Archive or local picture. That replaces the cached cover and overwrites `folder.jpg` immediately. Fetch art does not replace a cover that is already saved.
+Covers are taken from a picture already next to the album, then from a picture embedded in a track, then from the Cover Art Archive. Cached covers live in `art/`. On startup the app can fill missing covers in the background (`CODA_ART_FILL`). **Edit album** can **Find covers** and pick a Cover Art Archive or local picture. That replaces the cached cover and overwrites `folder.jpg` immediately.
 
 ### Confidence
 

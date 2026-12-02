@@ -20,7 +20,7 @@ import urllib.parse
 from typing import Any, Callable, Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -34,7 +34,7 @@ from album_art import (
     local_art_preview,
 )
 from combined_lookup import run_combined_lookup
-from csv_match import find_best_match, match_csv_rows, matches_to_csv, parse_query_rows
+from csv_match import find_best_match
 from genre_lookup import GenreLookup, fill_genre_for_path, is_suspicious_genre, suggest_album
 from catalog import (
     album_for_track_path,
@@ -2533,43 +2533,6 @@ def api_library_rescan(
         ],
         "new_songs": new_songs_out,
     }
-
-
-@app.post("/api/match/csv")
-async def api_match_csv(file: UploadFile = File(...)):
-    """Upload artist/song_title CSV; download CSV of library matches only."""
-    raw = await file.read()
-    if not raw:
-        raise HTTPException(400, "Empty file")
-    try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        try:
-            text = raw.decode("latin-1")
-        except UnicodeDecodeError as e:
-            raise HTTPException(400, "Could not decode CSV as UTF-8 or Latin-1") from e
-
-    try:
-        rows = parse_query_rows(text)
-    except ValueError as e:
-        raise HTTPException(400, str(e)) from e
-
-    if not rows:
-        raise HTTPException(400, "CSV has no data rows")
-
-    songs = _list_songs()
-    matches = match_csv_rows(rows, songs)
-    csv_body = matches_to_csv(matches)
-
-    return Response(
-        content=csv_body,
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": 'attachment; filename="coda-matches.csv"',
-            "X-Query-Count": str(len(rows)),
-            "X-Match-Count": str(len(matches)),
-        },
-    )
 
 
 @app.post("/api/apply/high-confidence")

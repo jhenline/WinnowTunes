@@ -1022,12 +1022,6 @@ body::before {
   flex-shrink: 0;
 }
 
-#btn-fix-tags[aria-pressed="true"] {
-  background: var(--teal);
-  border-color: var(--teal-deep);
-  color: var(--on-accent);
-}
-
 .radio-body {
   display: grid;
   gap: 0.65rem;
@@ -2670,12 +2664,6 @@ dialog h2 {
     grid-area: tracks;
     color: var(--muted);
     font-size: 0.88rem;
-  }
-
-  body:not(.fix-tags) .songs [data-action="edit"],
-  body:not(.fix-tags) .songs [data-action="edit-album"],
-  body:not(.fix-tags) .songs [data-action="verify"] {
-    display: none;
   }
 
   .radio-row {
