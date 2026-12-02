@@ -50,6 +50,7 @@ Choose **Output** before you play.
 
 - **Browser** plays on this page.
 - While local music is playing in the browser, you can switch **Output** to **House Location(s)** to move the current track (at the same position), the remaining queue, and playback to the checked speakers.
+- Switch **Output** back to **Browser** while local music is playing on house speakers to continue here at the same position (speakers stop).
 - **UP2STREAM** plays on the checked Linkplay / Arylic speakers. Add each speaker by name and IP; the list is stored in `player_config.json`. Each speaker has its own volume and mute.
 - With two or more speakers checked, they play in sync. The host is the speaker at `DEFAULT_SYNC_HOST` in `webapp.py` when that speaker is checked; otherwise it is the saved group host.
 

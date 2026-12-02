@@ -145,6 +145,7 @@
   let adoptingHouseQueue = false;
   let handoffSeekPending = null;
   let handoffSeekApplying = false;
+  let handoffBrowserPending = null;
   let lastOutput = "browser";
   let volumeDraggingId = null;
   let volumeSaveTimers = {};
@@ -1576,6 +1577,65 @@
     handoffSeekPending = { positionSecs, wasPaused };
     if (wasPaused) isPaused = true;
     await playOnDevice(song);
+  }
+
+  async function completeHandoffBrowserResume() {
+    if (!handoffBrowserPending) return;
+    const pending = handoffBrowserPending;
+    handoffBrowserPending = null;
+    const pos = Number(pending.positionSecs);
+    if (Number.isFinite(pos) && pos > 1) {
+      try {
+        player.currentTime = pos;
+      } catch {
+        /* seek may fail before range is ready */
+      }
+    }
+    if (pending.wasPaused) {
+      isPaused = true;
+      player.pause();
+    } else {
+      await player.play();
+      isPaused = false;
+    }
+    syncPauseButton();
+    updateRowPlayButtons();
+    updateScrubberFromPlayer();
+  }
+
+  async function handoffHouseToBrowser() {
+    const song = resolvePlayingSong();
+    if (!song?.id || !playingId) throw new Error("No track to move to this browser");
+    stopRemotePoll();
+    let positionSecs = 0;
+    let remotePaused = false;
+    try {
+      const data = await api("/api/player/playback");
+      const pos = Number(data.position_secs);
+      if (Number.isFinite(pos) && pos >= 0) positionSecs = pos;
+      remotePaused = String(data.status || "").toLowerCase() === "pause";
+    } catch {
+      const fallback = Number(scrubber.value);
+      if (Number.isFinite(fallback) && fallback >= 0) positionSecs = fallback;
+    }
+    // isPaused / remote status only — not player.paused (browser audio was idle on house output)
+    const wasPaused = isPaused || remotePaused;
+    await api("/api/player/stop", {
+      method: "POST",
+      body: JSON.stringify({ ungroup: true }),
+    });
+    handoffBrowserPending = { positionSecs, wasPaused };
+    isPaused = wasPaused;
+    suppressQueueAdvance = true;
+    try {
+      player.src = `/api/media/${song.id}`;
+      showNowPlaying(song, { paused: wasPaused });
+      if (player.readyState >= 1) {
+        await completeHandoffBrowserResume();
+      }
+    } finally {
+      suppressQueueAdvance = false;
+    }
   }
 
   function stuckFetchMessage() {
@@ -3417,7 +3477,10 @@
     }
   });
 
-  player.addEventListener("loadedmetadata", updateScrubberFromPlayer);
+  player.addEventListener("loadedmetadata", () => {
+    updateScrubberFromPlayer();
+    completeHandoffBrowserResume().catch((err) => setStatus(err.message, true));
+  });
   player.addEventListener("durationchange", updateScrubberFromPlayer);
   player.addEventListener("timeupdate", updateScrubberFromPlayer);
 
@@ -3550,7 +3613,9 @@
 
   outputSelect.addEventListener("change", async () => {
     const wasBrowser = lastOutput === "browser";
+    const wasHouse = lastOutput === "up2stream";
     const nowHouse = outputIsRemote();
+    const nowBrowser = !nowHouse;
     localStorage.setItem(OUTPUT_STORAGE_KEY, outputSelect.value);
     lastOutput = outputSelect.value;
     if (wasBrowser && nowHouse && playingId && !currentStation && !currentYoutube) {
@@ -3582,6 +3647,26 @@
         }
         setStatus(err.message, true);
       }
+      return;
+    }
+    if (wasHouse && nowBrowser && playingId && !currentStation && !currentYoutube) {
+      try {
+        await handoffHouseToBrowser();
+        setStatus("Moved playback to this browser");
+      } catch (err) {
+        handoffBrowserPending = null;
+        await applyOutputQuietly("up2stream");
+        const resume = resolvePlayingSong();
+        if (resume?.id) {
+          try {
+            await playOnDevice(resume);
+          } catch {
+            startRemotePoll();
+          }
+        }
+        setStatus(err.message, true);
+      }
+      syncOutputUi();
       return;
     }
     const hadRadioOrYoutube =
