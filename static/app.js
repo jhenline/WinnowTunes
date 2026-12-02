@@ -827,6 +827,7 @@
     }
     syncPauseButton();
     syncNowPlayingRating(songRating(song));
+    hydrateSongRating(song);
     if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     placePlayerBar();
@@ -925,19 +926,36 @@
     return updated;
   }
 
+  function hydrateSongRating(song) {
+    if (!song?.id || songRating(song)) return;
+    const songId = song.id;
+    api(`/api/songs/${encodeURIComponent(songId)}`)
+      .then((data) => {
+        const rating = data.rating || null;
+        if (!rating || playingId !== songId) return;
+        updateSongRatingLocal(songId, rating);
+      })
+      .catch(() => {});
+  }
+
   function songFromQueueItem(item) {
-    return (
-      songById(item.id) || {
-        id: item.id,
-        artist: item.artist,
-        title: item.title,
-        album: item.album || "",
-        year: item.year ?? null,
-        album_id: item.album_id || null,
-        cover: item.cover || null,
-        duration_secs: item.duration_secs ?? null,
-      }
-    );
+    const fromList = songById(item.id);
+    const rating = songRating(fromList) ?? songRating(item);
+    if (fromList) {
+      if (rating && rating !== songRating(fromList)) return { ...fromList, rating };
+      return fromList;
+    }
+    return {
+      id: item.id,
+      artist: item.artist,
+      title: item.title,
+      album: item.album || "",
+      year: item.year ?? null,
+      album_id: item.album_id || null,
+      cover: item.cover || null,
+      duration_secs: item.duration_secs ?? null,
+      rating: rating || null,
+    };
   }
 
   function resolvePlayingSong() {
@@ -2233,10 +2251,7 @@
     nowBoxArtist.hidden = !artistText;
     nowBoxArtist.textContent = artistText;
     nowBoxInfo.hidden = !library;
-    if (library) {
-      const rated = songById(playingId);
-      syncNowPlayingRating(rated ? songRating(rated) : null);
-    } else if (nowBoxRating) nowBoxRating.hidden = true;
+    if (!library && nowBoxRating) nowBoxRating.hidden = true;
   }
 
   function hideNowPlayingBox() {
