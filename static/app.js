@@ -143,6 +143,9 @@
   let playLogged = false;
   let playDurationKnown = false;
   let adoptingHouseQueue = false;
+  let handoffSeekPending = null;
+  let handoffSeekApplying = false;
+  let lastOutput = "browser";
   let volumeDraggingId = null;
   let volumeSaveTimers = {};
   let groupVolumeDragging = false;
@@ -1131,6 +1134,7 @@
   async function applyOutputQuietly(value) {
     outputSelect.value = value === "up2stream" ? "up2stream" : "browser";
     localStorage.setItem(OUTPUT_STORAGE_KEY, outputSelect.value);
+    lastOutput = outputSelect.value;
     syncOutputUi();
     if (outputIsRemote()) await loadPlayerConfig();
   }
@@ -1532,6 +1536,48 @@
     startRemotePoll();
   }
 
+  async function completeBrowserHandoffSeek() {
+    if (!handoffSeekPending || handoffSeekApplying) return false;
+    handoffSeekApplying = true;
+    const pending = handoffSeekPending;
+    handoffSeekPending = null;
+    try {
+      const pos = Number(pending.positionSecs);
+      if (Number.isFinite(pos) && pos > 1) {
+        await api("/api/player/seek", {
+          method: "POST",
+          body: JSON.stringify({ seconds: pos }),
+        });
+        ignoreRemoteStopUntil = Date.now() + 2000;
+      }
+      if (pending.wasPaused) {
+        await api("/api/player/pause", { method: "POST", body: "{}" });
+        isPaused = true;
+        syncPauseButton();
+        updateRowPlayButtons();
+        return true;
+      }
+      return false;
+    } catch (err) {
+      setStatus(err.message, true);
+      return false;
+    } finally {
+      handoffSeekApplying = false;
+    }
+  }
+
+  async function handoffBrowserToHouse() {
+    const song = resolvePlayingSong();
+    if (!song?.id) throw new Error("No track to send to house speakers");
+    const positionSecs = player.currentTime || 0;
+    const wasPaused = playbackPaused();
+    stopRemotePoll();
+    stopBrowserAudio();
+    handoffSeekPending = { positionSecs, wasPaused };
+    if (wasPaused) isPaused = true;
+    await playOnDevice(song);
+  }
+
   function stuckFetchMessage() {
     const origin = window.location.origin;
     const host = playerDevices.find((d) => d.id === playerGroupHostId);
@@ -1586,6 +1632,10 @@
       }
       const status = data.status || "stop";
       const fetched = Boolean(data.media_fetched);
+      if (fetched && handoffSeekPending) {
+        const leavePaused = await completeBrowserHandoffSeek();
+        if (leavePaused) return;
+      }
       const fetchWait = currentYoutube && currentYoutube.speakerStream ? 20000 : REMOTE_FETCH_WAIT_MS;
       const waited = Date.now() - remotePlayStartedAt >= fetchWait;
       const stuckLoad =
@@ -3499,9 +3549,51 @@
   $("columns-panel").addEventListener("change", onColumnToggle);
 
   outputSelect.addEventListener("change", async () => {
-    const leavingSpeakers = !outputIsRemote();
+    const wasBrowser = lastOutput === "browser";
+    const nowHouse = outputIsRemote();
     localStorage.setItem(OUTPUT_STORAGE_KEY, outputSelect.value);
+    lastOutput = outputSelect.value;
+    if (wasBrowser && nowHouse && playingId && !currentStation && !currentYoutube) {
+      if (!selectedDeviceNames().length) {
+        await applyOutputQuietly("browser");
+        setStatus("Select at least one house location", true);
+        syncOutputUi();
+        return;
+      }
+      try {
+        await handoffBrowserToHouse();
+        syncOutputUi();
+        await loadPlayerConfig();
+        setStatus("Sent playback to house location(s)");
+      } catch (err) {
+        handoffSeekPending = null;
+        handoffSeekApplying = false;
+        await applyOutputQuietly("browser");
+        const resume = resolvePlayingSong();
+        if (resume?.id) {
+          try {
+            stopRemotePoll();
+            player.src = `/api/media/${resume.id}`;
+            showNowPlaying(resume);
+            if (!isPaused) await player.play();
+          } catch {
+            /* handoff failed and could not restore browser audio */
+          }
+        }
+        setStatus(err.message, true);
+      }
+      return;
+    }
+    const hadRadioOrYoutube =
+      wasBrowser && nowHouse && Boolean(currentStation || currentYoutube);
+    const leavingSpeakers = !outputIsRemote();
     await stopPlayback({ notifyDevice: true, ungroup: leavingSpeakers });
+    if (hadRadioOrYoutube) {
+      setStatus(
+        "Switching output stops playback. Start again on House Location(s) if supported.",
+        true
+      );
+    }
     syncOutputUi();
     if (outputIsRemote()) loadPlayerConfig();
   });
@@ -4139,6 +4231,7 @@
 
   const savedOutput = localStorage.getItem(OUTPUT_STORAGE_KEY);
   outputSelect.value = savedOutput === "up2stream" ? "up2stream" : "browser";
+  lastOutput = outputSelect.value;
   syncOutputUi();
   initSourceTabs();
   loadPlayerConfig();
