@@ -234,6 +234,10 @@ class PlayerSelectionBody(BaseModel):
     ids: list[str]
 
 
+class PlayerDeviceOrderBody(BaseModel):
+    ids: list[str]
+
+
 class PlayerGroupHostBody(BaseModel):
     id: str
 
@@ -1210,7 +1214,7 @@ def api_songs(
     verified: bool | None = None,
     rating: str | None = Query(
         default=None,
-        description="liked_loved, favorites, unrated, or disliked",
+        description="love, like, liked_loved, unrated, or disliked",
     ),
     exclude_disliked: bool = False,
     artist_id: int | None = None,
@@ -1546,6 +1550,19 @@ def api_player_devices_add(body: PlayerDeviceBody):
         cfg["selected_ids"] = [device["id"]]
     _persist_player_config(cfg)
     return device
+
+
+@app.put("/api/player/devices/order")
+def api_player_devices_order(body: PlayerDeviceOrderBody):
+    cfg = _player_config()
+    by_id = {d["id"]: d for d in cfg["devices"]}
+    if set(body.ids) != set(by_id):
+        raise HTTPException(400, "Order must include each device once")
+    cfg["devices"] = [by_id[i] for i in body.ids]
+    selected_set = set(cfg["selected_ids"])
+    cfg["selected_ids"] = [i for i in body.ids if i in selected_set]
+    _persist_player_config(cfg)
+    return {"ids": body.ids}
 
 
 @app.put("/api/player/devices/{device_id}")

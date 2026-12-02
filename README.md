@@ -58,7 +58,7 @@ Then open **Radio**, **Local music**, or **YouTube**.
 
 ### Local music
 
-Browse by **Artist**, **Album**, or **Tracks**. Search matches artist, title, album, or album artist. Filter by all songs, not verified, verified, or missing a year. On the **Tracks** table, use **Rating** to browse all tracks, liked and loved, favorites (love only), unrated, or disliked. Sort the table, and show or hide columns.
+Browse by **Artist**, **Album**, or **Tracks**. Search matches artist, title, album, or album artist. Filter by all songs, not verified, verified, or missing a year. On the **Tracks** table, use **Rating** to browse all tracks, loved, liked, liked and loved, unrated, or disliked. Sort the table, and show or hide columns.
 
 Each track has one rating stored in `catalog.sqlite`: **unrated** (default), **dislike**, **like**, or **love**. While a library song is playing, use **Dislike**, **Like**, **Love**, or **Clear** in the now-playing panel. Ratings apply to that file only—not other recordings with the same title. In **Options → Playback**, **Skip disliked tracks** (off by default) leaves disliked songs out of shuffle, play-all, album playback, and the next track, but you can still find them in the library and play them directly. The skip setting is stored in this browser.
 

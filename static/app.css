@@ -1168,6 +1168,13 @@ body::before {
   border: 1px solid var(--line);
 }
 
+.device-reorder {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 0 0 auto;
+}
+
 .device-identity {
   display: flex;
   align-items: center;
@@ -1304,6 +1311,11 @@ body::before {
   padding: 0;
   font-size: 1.05rem;
   line-height: 1;
+}
+
+#device-reorder-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--surface-2);
 }
 
 .device-edit {

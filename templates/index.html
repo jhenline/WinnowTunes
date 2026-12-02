@@ -142,6 +142,7 @@
               <option value="browser">Browser</option>
               <option value="up2stream">House Location(s)</option>
             </select>
+            <button type="button" class="btn device-add-btn" id="device-reorder-toggle" hidden aria-pressed="false" aria-label="Reorder house locations" title="Reorder house locations">✎</button>
             <button type="button" class="btn device-add-btn" id="device-add-toggle" hidden aria-expanded="false" aria-controls="device-add" aria-label="Add speaker">+</button>
           </div>
         </div>
@@ -224,8 +225,9 @@
           <span>Rating</span>
           <select id="rating-filter">
             <option value="" selected>All tracks</option>
-            <option value="liked_loved">Liked &amp; loved</option>
-            <option value="favorites">Favorites</option>
+            <option value="love">Loved</option>
+            <option value="like">Liked</option>
+            <option value="liked_loved">Liked and loved</option>
             <option value="unrated">Unrated</option>
             <option value="disliked">Disliked</option>
           </select>

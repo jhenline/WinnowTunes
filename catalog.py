@@ -33,7 +33,7 @@ DB_FILE = os.path.join(ROOT, "catalog.sqlite")
 ABOUT_PROMPT_EPOCH = 2
 _ABOUT_PROMPT_EPOCH_FILE = os.path.join(ROOT, "cache", "about_prompt_epoch")
 VALID_RATINGS = frozenset({"dislike", "like", "love"})
-RATING_FILTERS = frozenset({"liked_loved", "favorites", "unrated", "disliked"})
+RATING_FILTERS = frozenset({"love", "like", "liked_loved", "unrated", "disliked"})
 _lock = threading.Lock()
 _GENRE_SPLIT = re.compile(r"\s*[;,]\s*")
 
@@ -192,8 +192,10 @@ def _rating_filter_clause(rating: str | None, *, exclude_disliked: bool = False)
     if key in RATING_FILTERS:
         if key == "liked_loved":
             parts.append("t.rating IN ('like', 'love')")
-        elif key == "favorites":
+        elif key == "love":
             parts.append("t.rating = 'love'")
+        elif key == "like":
+            parts.append("t.rating = 'like'")
         elif key == "unrated":
             parts.append("t.rating IS NULL")
         elif key == "disliked":
@@ -255,8 +257,10 @@ def song_matches_rating_filter(song_rating: str | None, rating_filter: str | Non
     r = song_rating or None
     if key == "liked_loved":
         return r in ("like", "love")
-    if key == "favorites":
+    if key == "love":
         return r == "love"
+    if key == "like":
+        return r == "like"
     if key == "unrated":
         return r is None
     if key == "disliked":

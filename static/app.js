@@ -60,6 +60,8 @@
   const groupVolumeValue = $("group-volume-value");
   const deviceAddForm = $("device-add");
   const deviceAddToggle = $("device-add-toggle");
+  const deviceReorderToggle = $("device-reorder-toggle");
+  let deviceReorderMode = false;
   const up2Hint = $("up2stream-hint");
   const receiverInput = $("receiver-input");
   const receiverPower = $("btn-receiver-power");
@@ -426,12 +428,38 @@
     if (dest) dest.textContent = outputDestinationLabel();
   }
 
+  function setDeviceReorderMode(on) {
+    deviceReorderMode = Boolean(on);
+    if (deviceReorderToggle) {
+      deviceReorderToggle.setAttribute("aria-pressed", deviceReorderMode ? "true" : "false");
+    }
+    renderDevices();
+  }
+
+  function syncDeviceHeaderButtons() {
+    const remote = outputIsRemote();
+    const canReorder = remote && playerDevices.length >= 2;
+    if (deviceReorderToggle) {
+      deviceReorderToggle.hidden = !canReorder;
+    }
+    if (!canReorder && deviceReorderMode) {
+      deviceReorderMode = false;
+      if (deviceReorderToggle) deviceReorderToggle.setAttribute("aria-pressed", "false");
+    }
+    if (deviceAddToggle) {
+      deviceAddToggle.hidden = !remote || !deviceAddForm.hidden;
+    }
+  }
+
   function syncOutputUi() {
     const remote = outputIsRemote();
     up2DevicesWrap.hidden = !remote;
     up2Hint.hidden = !remote;
-    if (!remote) setDeviceAddOpen(false);
-    else deviceAddToggle.hidden = !deviceAddForm.hidden;
+    if (!remote) {
+      setDeviceAddOpen(false);
+      setDeviceReorderMode(false);
+    }
+    syncDeviceHeaderButtons();
     syncOutputDest();
   }
 
@@ -579,6 +607,40 @@
     queueDeviceToneSave(id, band, next);
   }
 
+  function deviceReorderHtml(index, count, name) {
+    if (!deviceReorderMode || count < 2) return "";
+    const upOff = index === 0 ? " disabled" : "";
+    const downOff = index === count - 1 ? " disabled" : "";
+    const label = escapeHtml(name);
+    return `
+      <div class="device-reorder" aria-label="Reorder ${label}">
+        <button type="button" class="volume-nudge" data-action="move-device-up"${upOff} aria-label="Move ${label} up">↑</button>
+        <button type="button" class="volume-nudge" data-action="move-device-down"${downOff} aria-label="Move ${label} down">↓</button>
+      </div>`;
+  }
+
+  async function moveDevice(id, delta) {
+    const i = playerDevices.findIndex((d) => d.id === id);
+    const j = i + delta;
+    if (i < 0 || j < 0 || j >= playerDevices.length) return;
+    const next = playerDevices.slice();
+    const tmp = next[i];
+    next[i] = next[j];
+    next[j] = tmp;
+    playerDevices = next;
+    renderDevices();
+    try {
+      await api("/api/player/devices/order", {
+        method: "PUT",
+        body: JSON.stringify({ ids: playerDevices.map((d) => d.id) }),
+      });
+      syncOutputDest();
+    } catch (err) {
+      await loadPlayerConfig();
+      setStatus(err.message, true);
+    }
+  }
+
   function renderDevices() {
     syncGroupVolume();
     syncOutputDest();
@@ -586,8 +648,9 @@
       up2DevicesEl.innerHTML = `<p class="device-host">No speakers yet.</p>`;
       return;
     }
+    const count = playerDevices.length;
     up2DevicesEl.innerHTML = playerDevices
-      .map((d) => {
+      .map((d, index) => {
         if (editingDeviceId === d.id) {
           return `
             <div class="device-row" data-device-id="${d.id}">
@@ -617,6 +680,7 @@
         return `
           <div class="device-row" data-device-id="${d.id}">
             <div class="device-identity">
+            ${deviceReorderHtml(index, count, d.name)}
             <label class="device-main">
               <input type="checkbox" data-action="select-device"${checked} />
               <span class="device-meta">
@@ -3889,13 +3953,16 @@
 
   function setDeviceAddOpen(open) {
     deviceAddForm.hidden = !open;
-    deviceAddToggle.hidden = open || !outputIsRemote();
     deviceAddToggle.setAttribute("aria-expanded", open ? "true" : "false");
+    syncDeviceHeaderButtons();
     if (!open) deviceAddForm.reset();
     else deviceAddForm.querySelector('[name="name"]').focus();
   }
 
   deviceAddToggle.addEventListener("click", () => setDeviceAddOpen(true));
+  if (deviceReorderToggle) {
+    deviceReorderToggle.addEventListener("click", () => setDeviceReorderMode(!deviceReorderMode));
+  }
   $("device-add-cancel").addEventListener("click", () => setDeviceAddOpen(false));
 
   deviceAddForm.addEventListener("submit", async (e) => {
@@ -3946,6 +4013,10 @@
         renderDevices();
       } else if (action === "open-receiver") {
         openReceiverDialog();
+      } else if (action === "move-device-up" && id) {
+        await moveDevice(id, -1);
+      } else if (action === "move-device-down" && id) {
+        await moveDevice(id, 1);
       } else if (action === "edit-device") {
         editingDeviceId = id;
         renderDevices();
@@ -3968,6 +4039,7 @@
       const data = await api("/api/player/devices");
       playerDevices = data.devices || [];
       playerGroupHostId = data.group_host_id || playerGroupHostId;
+      syncDeviceHeaderButtons();
       renderDevices();
       if (outputIsRemote()) {
         const selected = playerDevices.filter((d) => d.selected);

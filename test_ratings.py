@@ -65,8 +65,10 @@ class RatingTests(unittest.TestCase):
             catalog.normalize_rating("stars")
 
     def test_filter_helpers(self):
-        self.assertTrue(catalog.song_matches_rating_filter("love", "favorites"))
-        self.assertFalse(catalog.song_matches_rating_filter("like", "favorites"))
+        self.assertTrue(catalog.song_matches_rating_filter("love", "love"))
+        self.assertFalse(catalog.song_matches_rating_filter("like", "love"))
+        self.assertTrue(catalog.song_matches_rating_filter("like", "like"))
+        self.assertFalse(catalog.song_matches_rating_filter("love", "like"))
         self.assertTrue(catalog.song_matches_rating_filter("like", "liked_loved"))
         self.assertTrue(catalog.song_matches_rating_filter("love", "liked_loved"))
         self.assertTrue(catalog.song_matches_rating_filter(None, "unrated"))
@@ -105,12 +107,16 @@ class RatingTests(unittest.TestCase):
 
     def test_query_rating_filter(self):
         catalog.set_track_rating("aaa", "love")
-        catalog.set_track_rating("bbb", "dislike")
-        loved = catalog.query_track_tags(rating="favorites")
+        catalog.set_track_rating("bbb", "like")
+        loved = catalog.query_track_tags(rating="love")
         self.assertEqual(1, len(loved))
         self.assertEqual("love", loved[0][1].get("rating"))
-        liked = catalog.query_track_tags(rating="liked_loved")
-        self.assertEqual(1, len(liked))
+        liked_only = catalog.query_track_tags(rating="like")
+        self.assertEqual(1, len(liked_only))
+        self.assertEqual("like", liked_only[0][1].get("rating"))
+        liked_loved = catalog.query_track_tags(rating="liked_loved")
+        self.assertEqual(2, len(liked_loved))
+        catalog.set_track_rating("bbb", "dislike")
         excluded = catalog.query_track_tags(exclude_disliked=True)
         self.assertEqual(1, len(excluded))
 
