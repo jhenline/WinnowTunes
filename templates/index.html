@@ -129,43 +129,6 @@
     </div>
     </div>
 
-    <details class="output-bar" id="output-bar">
-      <summary class="output-summary">
-        <span class="output-kicker">Send to</span>
-        <span class="output-dest" id="output-dest">Browser</span>
-      </summary>
-      <div class="output-body">
-        <div class="field output-field">
-          <div class="output-send">
-            <select id="output-select" aria-label="Send to" title="Where Play sends audio">
-              <option value="browser">Browser</option>
-              <option value="up2stream">House Location(s)</option>
-            </select>
-            <button type="button" class="btn device-add-btn" id="device-reorder-toggle" hidden aria-pressed="false" aria-label="Reorder house locations" title="Reorder house locations">✎</button>
-            <button type="button" class="btn device-add-btn" id="device-add-toggle" hidden aria-expanded="false" aria-controls="device-add" aria-label="Add speaker">+</button>
-          </div>
-        </div>
-        <div class="devices-panel" id="up2stream-devices-wrap" hidden>
-          <div class="group-volume" id="group-volume" hidden>
-            <span class="group-volume-label">Group</span>
-            <button type="button" class="volume-nudge" id="group-volume-down" aria-label="Quieter" disabled>−</button>
-            <input type="range" id="group-volume-slider" class="volume-slider" min="0" max="100" value="0" step="1" aria-label="Group volume" disabled />
-            <button type="button" class="volume-nudge" id="group-volume-up" aria-label="Louder" disabled>+</button>
-            <span class="device-vol" id="group-volume-value">0</span>
-          </div>
-          <div class="device-list" id="up2stream-devices"></div>
-          <form id="device-add" class="device-add" hidden autocomplete="off">
-            <input name="name" type="text" placeholder="Name" aria-label="Speaker name" required maxlength="40" />
-            <input name="host" type="text" placeholder="IP address" aria-label="Speaker IP address" required />
-            <input name="note" type="text" placeholder="Note (optional)" aria-label="Speaker note" maxlength="80" />
-            <button type="submit" class="btn tiny">Add</button>
-            <button type="button" class="btn tiny ghost" id="device-add-cancel">Cancel</button>
-          </form>
-        </div>
-        <span class="output-hint" id="up2stream-hint" hidden></span>
-      </div>
-    </details>
-
     <section class="source-section" id="source-section">
       <div class="source-head">
         <div class="source-tabs" id="source-tabs" role="tablist" aria-label="Source">
@@ -311,6 +274,43 @@
       </div>
     </section>
 
+    <details class="output-bar" id="output-bar">
+      <summary class="output-summary">
+        <span class="output-kicker">Send to</span>
+        <span class="output-dest" id="output-dest">Browser</span>
+      </summary>
+      <div class="output-body">
+        <div class="field output-field">
+          <div class="output-send">
+            <select id="output-select" aria-label="Send to" title="Where Play sends audio">
+              <option value="browser">Browser</option>
+              <option value="up2stream">House Location(s)</option>
+            </select>
+            <button type="button" class="btn device-add-btn" id="device-reorder-toggle" hidden aria-pressed="false" aria-label="Reorder house locations" title="Reorder house locations">✎</button>
+            <button type="button" class="btn device-add-btn" id="device-add-toggle" hidden aria-expanded="false" aria-controls="device-add" aria-label="Add speaker">+</button>
+          </div>
+        </div>
+        <div class="devices-panel" id="up2stream-devices-wrap" hidden>
+          <div class="group-volume" id="group-volume" hidden>
+            <span class="group-volume-label">Group</span>
+            <button type="button" class="volume-nudge" id="group-volume-down" aria-label="Quieter" disabled>−</button>
+            <input type="range" id="group-volume-slider" class="volume-slider" min="0" max="100" value="0" step="1" aria-label="Group volume" disabled />
+            <button type="button" class="volume-nudge" id="group-volume-up" aria-label="Louder" disabled>+</button>
+            <span class="device-vol" id="group-volume-value">0</span>
+          </div>
+          <div class="device-list" id="up2stream-devices"></div>
+          <form id="device-add" class="device-add" hidden autocomplete="off">
+            <input name="name" type="text" placeholder="Name" aria-label="Speaker name" required maxlength="40" />
+            <input name="host" type="text" placeholder="IP address" aria-label="Speaker IP address" required />
+            <input name="note" type="text" placeholder="Note (optional)" aria-label="Speaker note" maxlength="80" />
+            <button type="submit" class="btn tiny">Add</button>
+            <button type="button" class="btn tiny ghost" id="device-add-cancel">Cancel</button>
+          </form>
+        </div>
+        <span class="output-hint" id="up2stream-hint" hidden></span>
+      </div>
+    </details>
+
     <p class="status" id="status" role="status"></p>
   </div>
 
@@ -392,8 +392,8 @@
           <li>Local Music: Select music from Jeff’s collection.</li>
           <li>YouTube: Paste a YouTube link.</li>
         </ul>
-        <p>The first time, Coda asks whether to play on this device or the house speakers. For house speakers, check the rooms you want.</p>
-        <p>Change destination anytime from <strong>Send to</strong>.</p>
+        <p>When you tap Play, Coda asks whether to use this device or the house speakers (if <strong>Ask where to play</strong> is on in Options → Playback, it asks every time). For house speakers, check the rooms you want.</p>
+        <p>Use <strong>Send to</strong> below the source tabs to manage speakers, volume, and your default destination.</p>
       </div>
       <div class="dialog-actions">
         <button type="submit" class="btn ghost">Close</button>
