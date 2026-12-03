@@ -950,6 +950,19 @@ body::before {
   border: 0;
 }
 
+.youtube-paste {
+  margin-top: 0.55rem;
+}
+
+.radio-row.youtube-result .youtube-thumb {
+  flex-shrink: 0;
+  width: 4.25rem;
+  height: 2.4rem;
+  object-fit: cover;
+  border-radius: 2px;
+  background: var(--surface-3);
+}
+
 .library-bar > .toolbar,
 .library-bar > .lookup-result,
 .library-bar > .table-wrap {
@@ -1031,6 +1044,11 @@ body::before {
   display: flex;
   gap: 0.4rem;
   align-items: center;
+}
+
+.radio-search .search-input-wrap {
+  flex: 1;
+  min-width: 0;
 }
 
 .radio-search input {

@@ -21,7 +21,7 @@
       document.documentElement.dataset.theme = theme;
     })();
   </script>
-  <link rel="stylesheet" href="/static/app.css?v=66" />
+  <link rel="stylesheet" href="/static/app.css?v=68" />
 </head>
 <body>
   <div class="page">
@@ -265,8 +265,16 @@
 
       <div class="source-panel youtube-bar" id="youtube-panel" role="tabpanel" aria-labelledby="source-tab-youtube" hidden>
       <div class="output-body radio-body">
-        <form id="youtube-form" class="radio-search" autocomplete="off">
-          <input id="youtube-url" type="url" placeholder="Paste a YouTube link…" aria-label="YouTube link" />
+        <form id="youtube-search-form" class="radio-search" autocomplete="off">
+          <div class="search-input-wrap">
+            <input id="youtube-search" type="search" placeholder="Search YouTube…" aria-label="Search YouTube" />
+            <button type="button" class="search-clear" id="btn-youtube-search-clear" hidden aria-label="Clear search">×</button>
+          </div>
+          <button type="submit" class="btn tiny">Search</button>
+        </form>
+        <div class="radio-list" id="youtube-results"></div>
+        <form id="youtube-form" class="radio-search youtube-paste" autocomplete="off">
+          <input id="youtube-url" type="url" placeholder="Or paste a YouTube link…" aria-label="YouTube link" />
           <button type="submit" class="btn tiny" id="youtube-play">Play</button>
         </form>
         <p class="output-hint" id="youtube-status" hidden></p>
@@ -390,7 +398,7 @@
         <ul>
           <li>Radio: Search for an online radio station or select a favorite.</li>
           <li>Local Music: Select music from Jeff’s collection.</li>
-          <li>YouTube: Paste a YouTube link.</li>
+          <li>YouTube: Search, or paste a YouTube link.</li>
         </ul>
         <p>When you tap Play, Coda asks whether to use this device or the house speakers (if <strong>Ask where to play</strong> is on in Options → Playback, it asks every time). For house speakers, check the rooms you want.</p>
         <p>Use <strong>Send to</strong> below the source tabs to manage speakers, volume, and your default destination.</p>
@@ -519,6 +527,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=85"></script>
+  <script src="/static/app.js?v=87"></script>
 </body>
 </html>

@@ -4812,9 +4812,13 @@
   radioResults.addEventListener("click", onRadioClick);
   radioFavorites.addEventListener("click", onRadioClick);
 
+  const youtubeSearchForm = $("youtube-search-form");
+  const youtubeSearchInput = $("youtube-search");
+  const youtubeResults = $("youtube-results");
   const youtubeForm = $("youtube-form");
   const youtubeUrl = $("youtube-url");
   const youtubeStatus = $("youtube-status");
+  let youtubeHits = [];
 
   function showYoutubeStatus(message, isError = false) {
     youtubeStatus.hidden = !message;
@@ -4847,17 +4851,55 @@
     if (libraryTableMode === "tracks") renderRows();
     renderQueue();
     renderRadio();
+    renderYoutubeResults();
     saveNowPlaying();
   }
 
-  async function playYoutube(url) {
+  function youtubeDetail(video) {
+    const bits = [video.channel, video.duration_secs ? formatTime(video.duration_secs) : ""].filter(
+      Boolean
+    );
+    return bits.join(" · ");
+  }
+
+  function youtubeRow(video) {
+    const playing = currentYoutube && currentYoutube.id === video.id;
+    const thumb = video.id
+      ? `https://i.ytimg.com/vi/${String(video.id).replace(/[^A-Za-z0-9_-]/g, "")}/hqdefault.jpg`
+      : "";
+    return `
+      <div class="radio-row youtube-result${playing ? " is-playing" : ""}" data-youtube-id="${escapeHtml(video.id)}">
+        ${thumb ? `<img class="youtube-thumb" alt="" src="${escapeHtml(thumb)}" />` : ""}
+        <div class="radio-meta">
+          <strong>${escapeHtml(video.title || "YouTube")}</strong>
+          <span>${escapeHtml(youtubeDetail(video))}</span>
+        </div>
+        <div class="radio-actions">
+          <button type="button" class="btn tiny" data-youtube-action="play">Play</button>
+        </div>
+      </div>`;
+  }
+
+  function renderYoutubeResults() {
+    if (!youtubeResults) return;
+    youtubeResults.innerHTML = youtubeHits.length
+      ? youtubeHits.map((video) => youtubeRow(video)).join("")
+      : "";
+  }
+
+  function youtubeFromRow(row) {
+    const id = row.dataset.youtubeId;
+    return youtubeHits.find((video) => video.id === id);
+  }
+
+  async function playYoutube(url, { videoId = "" } = {}) {
     if (!(await ensureOutputChosen())) return;
     if (outputIsRemote() && !selectedDeviceNames().length) {
       showYoutubeStatus("Select at least one house location", true);
       return;
     }
     const playBtn = $("youtube-play");
-    playBtn.disabled = true;
+    if (playBtn) playBtn.disabled = true;
     showYoutubeStatus("Preparing…");
     if (outputIsRemote() && selectedDeviceNames().length > 1) {
       up2Hint.classList.remove("is-error");
@@ -4866,13 +4908,16 @@
     try {
       await stopPlayback({ notifyDevice: outputIsRemote() });
       const epoch = playbackEpoch;
+      const playBody = {
+        output: outputIsRemote() ? "up2stream" : "browser",
+        media_base_url: window.location.origin,
+      };
+      const id = String(videoId || "").replace(/[^A-Za-z0-9_-]/g, "");
+      if (id) playBody.video_id = id;
+      else playBody.url = url;
       const data = await api("/api/youtube/play", {
         method: "POST",
-        body: JSON.stringify({
-          url,
-          output: outputIsRemote() ? "up2stream" : "browser",
-          media_base_url: window.location.origin,
-        }),
+        body: JSON.stringify(playBody),
       });
       if (epoch !== playbackEpoch) {
         showYoutubeStatus("");
@@ -4885,7 +4930,7 @@
         duration_secs: data.duration_secs,
         speakerStream: Boolean(data.speaker_stream),
         streamStart: 0,
-        url,
+        url: url || `https://www.youtube.com/watch?v=${encodeURIComponent(data.id)}`,
       };
       currentStation = null;
       showYoutubeNowPlaying(currentYoutube);
@@ -4905,9 +4950,68 @@
       showYoutubeStatus(err.message, true);
       setStatus(err.message, true);
     } finally {
-      playBtn.disabled = false;
+      if (playBtn) playBtn.disabled = false;
     }
   }
+
+  const youtubeSearchClearBtn = $("btn-youtube-search-clear");
+
+  function applyYoutubeSearchClear() {
+    if (youtubeSearchClearBtn && youtubeSearchInput) {
+      youtubeSearchClearBtn.hidden = !youtubeSearchInput.value;
+    }
+  }
+
+  function clearYoutubeSearch() {
+    if (youtubeSearchInput) youtubeSearchInput.value = "";
+    youtubeHits = [];
+    renderYoutubeResults();
+    showYoutubeStatus("");
+    applyYoutubeSearchClear();
+    if (youtubeSearchInput) youtubeSearchInput.focus();
+  }
+
+  if (youtubeSearchInput) {
+    youtubeSearchInput.addEventListener("input", applyYoutubeSearchClear);
+    applyYoutubeSearchClear();
+  }
+
+  if (youtubeSearchClearBtn) {
+    youtubeSearchClearBtn.addEventListener("click", clearYoutubeSearch);
+  }
+
+  if (youtubeSearchForm) {
+    youtubeSearchForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const q = youtubeSearchInput.value.trim();
+      if (!q) return;
+      showYoutubeStatus("Searching…");
+      try {
+        const data = await api(`/api/youtube/search?q=${encodeURIComponent(q)}`);
+        youtubeHits = data.videos || [];
+        renderYoutubeResults();
+        showYoutubeStatus(youtubeHits.length ? "" : "No videos found");
+      } catch (err) {
+        showYoutubeStatus(err.message, true);
+      }
+    });
+  }
+
+  async function onYoutubeClick(e) {
+    const btn = e.target.closest("[data-youtube-action]");
+    if (!btn || btn.dataset.youtubeAction !== "play") return;
+    const row = btn.closest("[data-youtube-id]");
+    const video = row && youtubeFromRow(row);
+    if (!video) return;
+    try {
+      await playYoutube("", { videoId: video.id });
+    } catch (err) {
+      showYoutubeStatus(err.message, true);
+      setStatus(err.message, true);
+    }
+  }
+
+  if (youtubeResults) youtubeResults.addEventListener("click", onYoutubeClick);
 
   youtubeForm.addEventListener("submit", (e) => {
     e.preventDefault();

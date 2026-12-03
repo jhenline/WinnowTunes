@@ -76,7 +76,7 @@ Search [Radio Browser](https://www.radio-browser.info/) by station name and save
 
 ### YouTube
 
-Paste a `youtube.com`, `music.youtube.com`, `youtu.be`, or `youtube-nocookie.com` link and press **Play**. The link has to name one video. A playlist link with no video, and a live or upcoming stream, are refused.
+Search YouTube by title or artist, then press **Play** on a result. You can also paste a `youtube.com`, `music.youtube.com`, `youtu.be`, or `youtube-nocookie.com` link and press **Play**. The link has to name one video. A playlist link with no video, and a live or upcoming stream, are refused. Search skips live and upcoming streams in the results list.
 
 The first play waits while yt-dlp downloads the audio, preferring m4a. Other formats are converted to mp3 with ffmpeg. Later plays of the same video use the file in `cache/youtube/`.
 

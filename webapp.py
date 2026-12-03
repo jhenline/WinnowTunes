@@ -124,6 +124,8 @@ from youtube import cached as youtube_cached
 from youtube import end_speaker_stream as youtube_end_stream
 from youtube import media_path as youtube_media_path
 from youtube import prepare as youtube_prepare
+from youtube import prepare_id as youtube_prepare_id
+from youtube import search as youtube_search
 from youtube import read_speaker_chunk as youtube_read_chunk
 from youtube import stop_speaker_stream as youtube_stop_stream
 
@@ -348,7 +350,8 @@ class RadioLibraryCheckBody(BaseModel):
 
 
 class YouTubePlayBody(BaseModel):
-    url: str = Field(min_length=8, max_length=500)
+    url: str = Field(default="", max_length=500)
+    video_id: str = Field(default="", max_length=11)
     output: Literal["browser", "up2stream"] = "browser"
     media_base_url: str = ""
 
@@ -2291,12 +2294,26 @@ def api_radio_now_playing_art(performance_id: str):
     )
 
 
+@app.get("/api/youtube/search")
+def api_youtube_search(q: str = ""):
+    try:
+        return {"videos": youtube_search(q)}
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    except YouTubeError as e:
+        raise HTTPException(502, str(e)) from e
+
+
 @app.post("/api/youtube/play")
 def api_youtube_play(body: YouTubePlayBody):
     if body.output == "up2stream":
         _require_selected_devices()
+    video_id = (body.video_id or "").strip()
+    url = (body.url or "").strip()
+    if not video_id and not url:
+        raise HTTPException(400, "Paste a YouTube link or choose a search result")
     try:
-        item = youtube_prepare(body.url)
+        item = youtube_prepare_id(video_id) if video_id else youtube_prepare(url)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     except YouTubeError as e:

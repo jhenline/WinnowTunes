@@ -80,6 +80,77 @@ def media_path(video_id: str) -> str | None:
     return None
 
 
+def prepare_id(video_id: str) -> dict:
+    """Download the video's audio by id, or return the cached file."""
+    vid = (video_id or "").strip()
+    if not VIDEO_ID_RE.match(vid):
+        raise ValueError("Unknown video")
+    return prepare(f"https://www.youtube.com/watch?v={vid}")
+
+
+def search(query: str, limit: int = 15) -> list[dict]:
+    """Return YouTube search hits (metadata only, no download)."""
+    q = (query or "").strip()
+    if not q:
+        raise ValueError("Enter a search")
+    if len(q) > 200:
+        raise ValueError("Search is too long")
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 15
+    limit = max(1, min(limit, 25))
+
+    try:
+        import yt_dlp
+        from yt_dlp.utils import DownloadError
+    except ImportError as exc:
+        raise YouTubeError("yt-dlp is not installed") from exc
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "socket_timeout": 30,
+        "retries": 2,
+        "logger": _SilentLogger(),
+    }
+    url = f"ytsearch{limit}:{q}"
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except DownloadError as exc:
+        raise YouTubeError(_public_error(exc)) from exc
+    except Exception as exc:
+        raise YouTubeError(_public_error(exc)) from exc
+
+    if not isinstance(info, dict):
+        return []
+    entries = info.get("entries") or []
+    out: list[dict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        video_id = str(entry.get("id") or "").strip()
+        if not VIDEO_ID_RE.match(video_id):
+            continue
+        status = str(entry.get("live_status") or "")
+        if entry.get("is_live") or status in {"is_live", "is_upcoming"}:
+            continue
+        duration = _as_duration(entry.get("duration"))
+        out.append(
+            {
+                "id": video_id,
+                "title": _text(entry.get("title"), "YouTube"),
+                "channel": _text(entry.get("channel") or entry.get("uploader"), ""),
+                "duration_secs": duration,
+            }
+        )
+    return out
+
+
 def prepare(url: str) -> dict:
     """Download the video's audio, or return the cached file."""
     video_id = video_id_from_url(url)
