@@ -88,7 +88,9 @@ Starting a video stops the current song or station and does not resume the queue
 
 ### Receiver
 
-The options menu talks to a Yamaha RX-V673 at `HOST` in `yamaha.py`. It can turn the main zone on or put it in standby, pick an input, and switch between 2 Channel Stereo and 7 Channel Stereo. Playback does not turn the receiver on by itself. Choosing an input while the zone is in standby does power it on.
+The options menu talks to a Yamaha RX-V673 at `HOST` in `yamaha.py`. It can turn the main zone on or put it in standby, pick an input, and switch between 2 Channel Stereo and 7 Channel Stereo. Choosing an input while the zone is in standby does power it on.
+
+When a house location marked **Attached to Yamaha receiver** is selected, or house playback starts with that location already selected, Coda tries to turn the receiver on, switch to the **4Stream** input, and set **2ch Stereo**. Failures are logged on the server and do not block playback. **Receiver Controls** on that location still handle volume, standby, and 7 Channel Stereo.
 
 ---
 

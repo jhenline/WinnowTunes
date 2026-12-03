@@ -290,3 +290,29 @@ def set_input(code: str) -> dict:
     if (result.get("power") or "").lower() != "on":
         raise YamahaError("Yamaha receiver did not power on") from last_error
     raise YamahaError(f"Yamaha receiver stayed on {result.get('input')}")
+
+
+def _four_stream_input_id(state: dict) -> str | None:
+    for item in state.get("inputs") or []:
+        if (item.get("name") or "").strip() == "4Stream":
+            raw = item.get("id")
+            if raw:
+                return str(raw)
+    return None
+
+
+def prepare_for_house_streaming() -> dict:
+    """Power on, select 4Stream, set 2ch Stereo for house UP2STREAM output."""
+    current = status()
+    if (current.get("power") or "").lower() != "on":
+        current = set_power(True)
+
+    stream_in = _four_stream_input_id(current)
+    if stream_in and (current.get("input") or "").upper() != stream_in.upper():
+        current = set_input(stream_in)
+
+    canonical_2ch = SOUND_PROGRAMS["2ch stereo"]
+    if (current.get("program") or "").lower() != canonical_2ch.lower():
+        current = set_program("2ch stereo")
+
+    return current

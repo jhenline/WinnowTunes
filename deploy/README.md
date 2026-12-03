@@ -89,6 +89,8 @@ Keep the systemd unit on `HOST=127.0.0.1` when using nginx.
 
 ## 5. Updates
 
+Stop house playback first (and end any YouTube stream to speakers) before restarting the service. Otherwise `systemctl restart` can block for a long time while open media/YouTube HTTP connections shut down.
+
 ```bash
 cd /opt/winnowtunes
 sudo -u winnow git pull

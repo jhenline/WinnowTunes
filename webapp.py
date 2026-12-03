@@ -115,6 +115,7 @@ from yamaha import set_input as yamaha_set_input
 from yamaha import set_power as yamaha_set_power
 from yamaha import set_program as yamaha_set_program
 from yamaha import set_volume as yamaha_set_volume
+from yamaha import prepare_for_house_streaming as yamaha_prepare_for_house_streaming
 from yamaha import status as yamaha_status
 from year_lookup import MusicBrainzClient, lookup_year
 from youtube import YouTubeError
@@ -611,6 +612,31 @@ def _require_selected_devices() -> list[dict]:
     if not devices:
         raise HTTPException(400, "Select at least one UP2STREAM device")
     return devices
+
+
+def _selection_includes_yamaha(cfg: dict) -> bool:
+    selected = set(cfg.get("selected_ids") or [])
+    for device in cfg.get("devices") or []:
+        if device.get("id") in selected and device.get("yamaha"):
+            return True
+    return False
+
+
+_yamaha_prepared_at = 0.0
+YAMAHA_PREPARE_COOLDOWN_SECS = 20.0
+
+
+def _prepare_yamaha_if_needed() -> None:
+    if not _selection_includes_yamaha(_player_config()):
+        return
+    global _yamaha_prepared_at
+    if time.monotonic() - _yamaha_prepared_at < YAMAHA_PREPARE_COOLDOWN_SECS:
+        return
+    try:
+        yamaha_prepare_for_house_streaming()
+        _yamaha_prepared_at = time.monotonic()
+    except Exception as exc:
+        print(f"  [yamaha] prepare failed: {exc}", file=sys.stderr)
 
 
 def _device_by_id(device_id: str) -> dict:
@@ -1757,6 +1783,12 @@ def api_player_selection(body: PlayerSelectionBody):
     _persist_player_config(cfg)
     if len(cfg["selected_ids"]) < 2:
         _release_group()
+    if _selection_includes_yamaha(cfg):
+        threading.Thread(
+            target=_prepare_yamaha_if_needed,
+            name="yamaha-prepare",
+            daemon=True,
+        ).start()
     return {"selected_ids": cfg["selected_ids"], "group_host_id": cfg.get("group_host_id")}
 
 
@@ -2038,12 +2070,14 @@ def _play_url_on_selected(url: str) -> dict:
     selected = _require_selected_devices()
     if len(selected) >= 2:
         host, _guests = _ensure_group()
+        _prepare_yamaha_if_needed()
         try:
             up2_play(host["host"], url)
         except Up2StreamError as e:
             raise _player_http_error(e) from e
         return {"ok": True, "device_ids": [host["id"]], "errors": [], "group_host_id": host["id"]}
     _release_group()
+    _prepare_yamaha_if_needed()
     return _run_on_selected(lambda d: up2_play(d["host"], url))
 
 

@@ -1669,11 +1669,14 @@
     queueIndex = 0;
     saveQueue();
     renderQueue();
-    await playSong(songFromQueueItem(queue[0]));
+    try {
+      await playSong(songFromQueueItem(queue[0]));
+    } catch (err) {
+      setStatus(err.message, true);
+    }
   }
 
   async function playCollection(params, shuffle) {
-    if (!(await ensureOutputChosen())) return;
     setStatus("Loading…");
     if (skipDislikedEnabled()) params.set("exclude_disliked", "1");
     const data = await api(`/api/songs?${params.toString()}`);
